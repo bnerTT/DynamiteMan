@@ -1,8 +1,8 @@
 import math
 
-from core.commands.gamerules import STEP_SIZE, FIRE_DURATION_TICKS
-from core.entities.player import Player
+from core.commands.gamerules import FIRE_DURATION_TICKS, STEP_SIZE
 from core.entities.bomb import Bomb
+from core.entities.player import Player
 from core.vos.gamestate import Gamestate
 from core.vos.walls import Wall
 
@@ -65,7 +65,9 @@ def blast_cells(gs: Gamestate, origin: Cell, radius: int) -> set[Cell]:
     return cells
 
 
-def bomb_explosion_times(gs: Gamestate, extra_bombs: list[Bomb] | None = None) -> dict[int, int]:
+def bomb_explosion_times(
+    gs: Gamestate, extra_bombs: list[Bomb] | None = None
+) -> dict[int, int]:
 
     bombs = list(gs.bombs)
     if extra_bombs:
@@ -73,7 +75,8 @@ def bomb_explosion_times(gs: Gamestate, extra_bombs: list[Bomb] | None = None) -
 
     times: dict[int, int] = {b.id: max(0, b.fuse_ticks) for b in bombs}
     blasts: dict[int, set[Cell]] = {
-        b.id: blast_cells(gs, (int(b.pos.x), int(b.pos.y)), b.blast_radius) for b in bombs
+        b.id: blast_cells(gs, (int(b.pos.x), int(b.pos.y)), b.blast_radius)
+        for b in bombs
     }
 
     changed = True
