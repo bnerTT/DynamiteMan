@@ -1,13 +1,19 @@
+from bisect import bisect_right
 import math
 
-from core.commands.gamerules import FIRE_DURATION_TICKS, STEP_SIZE
+from core.commands.gamerules import (
+    STEP_SIZE,
+    clone,
+    is_flame,
+    is_walkable,
+    process_bombs,
+    process_fires,
+)
 from core.entities.bomb import Bomb
 from core.entities.player import Player
 from core.vos.gamestate import Gamestate
-from core.vos.walls import Wall
 
 Cell = tuple[int, int]
-DangerMap = dict[Cell, tuple[int, int]]
 
 
 def get_player(gs: Gamestate, player_id: int) -> Player:
@@ -43,98 +49,130 @@ def ticks_per_cell(player: Player) -> int:
     return math.ceil(1.0 / step)
 
 
-def blast_cells(gs: Gamestate, origin: Cell, radius: int) -> set[Cell]:
-    ox, oy = origin
-    cells: set[Cell] = {(ox, oy)}
+class WorldTimeline:
+    """Linha do tempo esparsa de Gamestates projetada por salto de eventos do motor."""
 
-    for dx, dy in [(0, -1), (0, 1), (-1, 0), (1, 0)]:
-        for dist in range(1, radius + 1):
-            fx = ox + dx * dist
-            fy = oy + dy * dist
+    def __init__(self, ticks: list[int], states: list[Gamestate]) -> None:
+        self._ticks = ticks
+        self._states = states
 
-            if not (0 <= fx < gs.width and 0 <= fy < gs.height):
-                break
-            if gs.grid_walls[fy][fx] == Wall.CONCRETE:
-                break
+    @property
+    def ticks(self) -> list[int]:
+        return self._ticks
 
-            cells.add((fx, fy))
+    @property
+    def states(self) -> list[Gamestate]:
+        return self._states
 
-            if gs.grid_walls[fy][fx] == Wall.BOX:
-                break
+    @property
+    def horizon(self) -> int:
+        return self._ticks[-1]
 
-    return cells
+    def state_at(self, tick: int) -> Gamestate:
+        """Retorna o Gamestate vigente no tick relativo `tick` (>= 0)."""
+        idx = bisect_right(self._ticks, max(0, tick)) - 1
+        return self._states[idx]
+
+    def states_during(self, start_tick: int, end_tick: int) -> list[Gamestate]:
+        """Retorna todos os Gamestates distintos vigentes no intervalo fechado [start_tick, end_tick]."""
+        if end_tick < start_tick:
+            return []
+        start_idx = bisect_right(self._ticks, max(0, start_tick)) - 1
+        end_idx = bisect_right(self._ticks, max(0, end_tick)) - 1
+        return self._states[start_idx : end_idx + 1]
+
+    def is_safe_during(self, cell: Cell, start_tick: int, end_tick: int) -> bool:
+        """True se não há fogo em `cell` durante todo o intervalo [start_tick, end_tick]."""
+        x, y = cell
+        return all(
+            not is_flame(st, x, y) for st in self.states_during(start_tick, end_tick)
+        )
+
+    def is_walkable_during(
+        self, cell: Cell, start_tick: int, end_tick: int, player: Player
+    ) -> bool:
+        """True se `player` pode pisar em `cell` durante todo o intervalo [start_tick, end_tick]."""
+        x, y = cell
+        return all(
+            is_walkable(st, x, y, player)
+            for st in self.states_during(start_tick, end_tick)
+        )
+
+    def is_cell_ever_in_danger(self, cell: Cell, from_tick: int = 0) -> bool:
+        """True se `cell` tem ou terá fogo em algum instante a partir de `from_tick`."""
+        x, y = cell
+        start_idx = bisect_right(self._ticks, max(0, from_tick)) - 1
+        return any(is_flame(st, x, y) for st in self._states[start_idx:])
 
 
-def bomb_explosion_times(
+def build_world_timeline(
     gs: Gamestate, extra_bombs: list[Bomb] | None = None
-) -> dict[int, int]:
+) -> WorldTimeline:
+    """Projeta a evolução de bombas, caixas e fogos usando as regras reais do motor."""
+    sim = clone(gs)
 
-    bombs = list(gs.bombs)
     if extra_bombs:
-        bombs.extend(extra_bombs)
+        for b in extra_bombs:
+            sim.bombs.append(
+                Bomb(
+                    id=b.id,
+                    owner_id=b.owner_id,
+                    pos=b.pos,
+                    fuse_ticks=b.fuse_ticks,
+                    blast_radius=b.blast_radius,
+                )
+            )
 
-    times: dict[int, int] = {b.id: max(0, b.fuse_ticks) for b in bombs}
-    blasts: dict[int, set[Cell]] = {
-        b.id: blast_cells(gs, (int(b.pos.x), int(b.pos.y)), b.blast_radius)
-        for b in bombs
-    }
+    ticks: list[int] = [0]
+    states: list[Gamestate] = [clone(sim)]
+    t = 0
 
-    changed = True
-    while changed:
-        changed = False
-        for b1 in bombs:
-            t1 = times[b1.id]
-            for b2 in bombs:
-                if b1.id == b2.id:
-                    continue
-                b2_cell = (int(b2.pos.x), int(b2.pos.y))
-                if b2_cell in blasts[b1.id] and t1 < times[b2.id]:
-                    times[b2.id] = t1
-                    changed = True
+    while True:
+        next_bomb = min((max(1, b.fuse_ticks) for b in sim.bombs), default=None)
+        next_fire = min(
+            (
+                sim.flames_grid[y][x] + 1
+                for y in range(sim.height)
+                for x in range(sim.width)
+                if sim.flames_grid[y][x] >= 0
+            ),
+            default=None,
+        )
 
-    return times
+        if next_bomb is None and next_fire is None:
+            break
 
-
-def build_danger_map(gs: Gamestate, extra_bombs: list[Bomb] | None = None) -> DangerMap:
-    danger: DangerMap = {}
-
-    def add_window(cell: Cell, start: int, end: int) -> None:
-        if cell in danger:
-            old_start, old_end = danger[cell]
-            danger[cell] = (min(old_start, start), max(old_end, end))
+        if next_bomb is None:
+            dt = next_fire
+        elif next_fire is None:
+            dt = next_bomb
         else:
-            danger[cell] = (start, end)
+            dt = min(next_bomb, next_fire)
 
-    for y in range(gs.height):
-        for x in range(gs.width):
-            ticks_left = gs.flames_grid[y][x]
-            if ticks_left >= 0:
-                add_window((x, y), 0, ticks_left + 1)
+        assert dt is not None
 
-    bombs = list(gs.bombs)
+        if dt > 1:
+            quiet = dt - 1
+            for y in range(sim.height):
+                row = sim.flames_grid[y]
+                for x in range(sim.width):
+                    if row[x] >= 0:
+                        row[x] -= quiet
+            for b in sim.bombs:
+                b.fuse_ticks -= quiet
 
-    if extra_bombs:
-        bombs.extend(extra_bombs)
+        process_fires(sim)
+        process_bombs(sim)
+        t += dt
+        sim.current_tick += dt
 
-    exp_times = bomb_explosion_times(gs, extra_bombs)
+        ticks.append(t)
+        states.append(clone(sim))
 
-    for b in bombs:
-        t_exp = exp_times[b.id]
-        t_end = t_exp + FIRE_DURATION_TICKS + 1
-        origin = (int(b.pos.x), int(b.pos.y))
-
-        for cell in blast_cells(gs, origin, b.blast_radius):
-            add_window(cell, t_exp, t_end)
-
-    return danger
-
-
-def is_safe_during(danger: DangerMap, cell: Cell, arrive: int, stay: int) -> bool:
-    if cell not in danger:
-        return True
-    start, end = danger[cell]
-    return (arrive + stay) < start or arrive > end
+    return WorldTimeline(ticks, states)
 
 
-def is_in_danger(player: Player, danger: DangerMap) -> bool:
-    return player_cell(player) in danger
+def is_in_danger(
+    player: Player, timeline: WorldTimeline, from_tick: int = 0
+) -> bool:
+    return timeline.is_cell_ever_in_danger(player_cell(player), from_tick)
