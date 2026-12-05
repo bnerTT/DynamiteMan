@@ -12,6 +12,8 @@ from core.controllers.human import Human, IdleController
 from core.vos.action import Action
 from core.commands.gamerules import update_gamestate
 
+from agents.qlearning.qlearning import QLearningAgent
+
 
 def main() -> None:
     pygame.init()
@@ -157,7 +159,7 @@ def gen_gamestate() -> Gamestate:
 def gen_players() -> list[Player]:
     starts = [
         (1, Position(0, 0), Direction.RIGHT, Human()),
-        (2, Position(8, 0), Direction.LEFT, IdleController()),
+        (2, Position(8, 0), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
         (3, Position(0, 8), Direction.RIGHT, IdleController()),
         (4, Position(8, 8), Direction.LEFT, IdleController()),
     ]
