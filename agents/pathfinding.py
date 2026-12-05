@@ -1,10 +1,19 @@
 import heapq
 from typing import Callable
 
-from agents.utils import Cell, WorldTimeline, neighbors, player_cell, ticks_per_cell
+from agents.utils import (
+    Cell,
+    WorldTimeline,
+    build_world_timeline,
+    neighbors,
+    player_cell,
+    ticks_per_cell,
+)
 from core.commands.gamerules import MOVE_DELTAS
+from core.entities.bomb import Bomb
 from core.entities.player import Player
 from core.vos.action import Action
+from core.vos.gamestate import Gamestate
 from core.vos.position import Position
 
 DELTA_TO_ACTION: dict[tuple[int, int], Action] = {
@@ -248,3 +257,92 @@ def safe_move_actions(
             safe.append(action)
 
     return safe
+
+
+def can_safely_plant_bomb(
+    gs: Gamestate,
+    player: Player,
+    start_tick: int = 0,
+    bomb_action_ticks: int = 1,
+    fuse_ticks: int = 120,
+    blast_radius: int = 2,
+) -> bool:
+    """True se `player` pode plantar uma bomba agora e ainda possui rota de fuga."""
+    if not player.alive or player.active_bombs >= player.bomb_capacity:
+        return False
+
+    bx, by = player_cell(player)
+    if any(int(b.pos.x) == bx and int(b.pos.y) == by for b in gs.bombs):
+        return False
+
+    hypothetical = Bomb(
+        id=-1,
+        owner_id=player.id,
+        pos=Position(bx, by),
+        fuse_ticks=fuse_ticks,
+        blast_radius=blast_radius,
+    )
+    timeline = build_world_timeline(gs, extra_bombs=[hypothetical])
+
+    if bomb_action_ticks > 0 and not timeline.is_safe_during(
+        (bx, by), start_tick + 1, start_tick + bomb_action_ticks
+    ):
+        return False
+
+    return (
+        find_escape_path(
+            timeline=timeline,
+            player=player,
+            start=(bx, by),
+            start_tick=start_tick + bomb_action_ticks,
+        )
+        is not None
+    )
+
+
+def safe_actions(
+    gs: Gamestate,
+    player: Player,
+    timeline: WorldTimeline | None = None,
+    start_tick: int = 0,
+) -> list[Action]:
+    """Action masking completo para IA: movimentos seguros, IDLE e Action.BOMB."""
+    tl = timeline if timeline is not None else build_world_timeline(gs)
+    allowed = safe_move_actions(tl, player, start_tick=start_tick)
+    if can_safely_plant_bomb(gs, player, start_tick=start_tick):
+        allowed.append(Action.BOMB)
+    return allowed
+
+
+def check_mate(
+    gs: Gamestate,
+    bomb_position: Position | Cell,
+    target_player: Player,
+    fuse_ticks: int = 120,
+    blast_radius: int = 2,
+    start_tick: int = 0,
+) -> bool:
+    """True se plantar uma bomba em `bomb_position` deixa `target_player` sem fuga."""
+    if not target_player.alive:
+        return False
+
+    if isinstance(bomb_position, Position):
+        bx, by = bomb_position.grid()
+    else:
+        bx, by = bomb_position
+
+    extra_bombs: list[Bomb] | None = None
+    if not any(int(b.pos.x) == bx and int(b.pos.y) == by for b in gs.bombs):
+        extra_bombs = [
+            Bomb(
+                id=-1,
+                owner_id=-1,
+                pos=Position(bx, by),
+                fuse_ticks=fuse_ticks,
+                blast_radius=blast_radius,
+            )
+        ]
+
+    timeline = build_world_timeline(gs, extra_bombs=extra_bombs)
+    return find_escape_path(timeline, target_player, start_tick=start_tick) is None
+
