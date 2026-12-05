@@ -2,6 +2,7 @@ import sys
 
 import pygame
 
+from agents.inteligence.useCase.SearchInteligenteUseCase import SearchInteligenteUseCase
 from core.entities.player import Player
 from core.gateways.graphic import Graphic
 from core.vos.direction import Direction
@@ -16,8 +17,25 @@ from core.commands.gamerules import update_gamestate
 def main() -> None:
     pygame.init()
     gs = gen_gamestate()
+
+    # INÍCIO DO TESTE DA FUNCAO QUE BUSCA PORWER UPS HIPOTÉTICOS
+    search = SearchInteligenteUseCase()
+
+    player = gs.players[0]
+
+    tesouros = search.coleta(
+        grid=gs.grid_walls,
+        posicaoPersonagem=player.pos
+    )
+
+    print(tesouros)
+    
+    # FIM DO TESTE
+    
     ge = Graphic(64, gs.width, gs.height)
     clock = pygame.time.Clock()
+
+
 
     while True:
         for event in pygame.event.get():
@@ -139,6 +157,12 @@ def gen_gamestate() -> Gamestate:
             Wall.EMPTY,
         ],
     ]
+    
+    #INSERINDO POWERUPS HIPOTÉTICOS NAS POSIÇÕES (0,6), (2,4) E (6,2)
+    grid_walls[0][6] = Wall.POWERUP_HIP_O1
+    grid_walls[2][4] = Wall.POWERUP_HIP_O2
+    grid_walls[6][2] = Wall.POWERUP_HIP_O3
+
     flames_grid = [
         [-1 for _ in range(width)]
         for _ in range(height)
