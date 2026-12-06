@@ -41,6 +41,20 @@ class Graphic:
         self.wall_sprites[Wall.EMPTY] = pygame.image.load(EMPTY_SPRITE_PATH)
         self.wall_sprites[Wall.CONCRETE] = pygame.image.load(CONCRETE_SPRITE_PATH)
         self.wall_sprites[Wall.BOX] = pygame.image.load(BOX_SPRITE_PATH)
+
+        powerup_colors = {
+            Wall.POWERUP_HIP_O1: (255, 215, 0),
+            Wall.POWERUP_HIP_O2: (0, 220, 255),
+            Wall.POWERUP_HIP_O3: (220, 80, 255),
+        }
+        for wall_enum, color in powerup_colors.items():
+            surface = self.wall_sprites[Wall.EMPTY].copy()
+            cx, cy = surface.get_width() // 2, surface.get_height() // 2
+            radius = min(cx, cy) // 2
+            pygame.draw.circle(surface, color, (cx, cy), radius)
+            pygame.draw.circle(surface, (255, 255, 255), (cx, cy), radius, 2)
+            self.wall_sprites[wall_enum] = surface
+
         self.font = pygame.font.SysFont("Arial", 32, bold=True)
         
         raw_bomb = pygame.image.load(BOMB_SPRITE_PATH)

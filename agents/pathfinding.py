@@ -63,8 +63,14 @@ def _search_temporal(
     heuristic_fn: Callable[[Cell], int],
     start_tick: int = 0,
     max_ticks: int | None = None,
+    step_penalty_fn: Callable[[Cell, int], float] | None = None,
 ) -> list[Cell] | None:
-    """Busca A* no grafo espaço-tempo `(cell, tick)` sobre uma `WorldTimeline`."""
+    """Busca A* no grafo espaço-tempo `(cell, tick)` sobre uma `WorldTimeline`.
+
+    `step_penalty_fn(cell, tick)` opcional adiciona uma penalidade não-negativa
+    ao custo `g` ao entrar em `cell` no instante `tick`, sem alterar o tempo real
+    `t` usado para validar colisões e explosões na `WorldTimeline`.
+    """
     if not timeline.is_safe_during(start, start_tick, start_tick):
         return None
 
@@ -79,19 +85,20 @@ def _search_temporal(
         return (cell, t if t < horizon else horizon)
 
     start_key = state_key(start, start_tick)
-    best_g: dict[tuple[Cell, int], int] = {start_key: start_tick}
+    best_g: dict[tuple[Cell, int], float] = {start_key: float(start_tick)}
     came_from: dict[tuple[Cell, int], tuple[Cell, int] | None] = {start_key: None}
 
-    # Heap entries: (f, g, counter, cell, key)
+    # Heap entries: (f, g, counter, t, cell, key)
     counter = 0
-    open_heap: list[tuple[int, int, int, Cell, tuple[Cell, int]]] = [
-        (start_tick + heuristic_fn(start), start_tick, counter, start, start_key)
+    start_g = float(start_tick)
+    open_heap: list[tuple[float, float, int, int, Cell, tuple[Cell, int]]] = [
+        (start_g + heuristic_fn(start), start_g, counter, start_tick, start, start_key)
     ]
 
     while open_heap:
-        _, t, _, curr, curr_key = heapq.heappop(open_heap)
+        _, g, _, t, curr, curr_key = heapq.heappop(open_heap)
 
-        if t > best_g.get(curr_key, float("inf")):
+        if g > best_g.get(curr_key, float("inf")):
             continue
 
         if goal_fn(curr, t):
@@ -116,13 +123,15 @@ def _search_temporal(
             if not _can_transition(timeline, player, curr, nxt, t, step_ticks):
                 continue
 
+            penalty = max(0.0, step_penalty_fn(nxt, t_next)) if step_penalty_fn else 0.0
+            g_next = g + step_ticks + penalty
             nxt_key = state_key(nxt, t_next)
-            if t_next < best_g.get(nxt_key, float("inf")):
-                best_g[nxt_key] = t_next
+            if g_next < best_g.get(nxt_key, float("inf")):
+                best_g[nxt_key] = g_next
                 came_from[nxt_key] = curr_key
                 counter += 1
-                f = t_next + heuristic_fn(nxt)
-                heapq.heappush(open_heap, (f, t_next, counter, nxt, nxt_key))
+                f = g_next + heuristic_fn(nxt)
+                heapq.heappush(open_heap, (f, g_next, counter, t_next, nxt, nxt_key))
 
     return None
 
@@ -135,6 +144,7 @@ def temporal_astar(
     start_tick: int = 0,
     require_safe_goal: bool = False,
     max_ticks: int | None = None,
+    step_penalty_fn: Callable[[Cell, int], float] | None = None,
 ) -> list[Cell] | None:
     """Encontra o caminho temporal mais rápido e seguro de `start` até `goal`.
 
@@ -162,6 +172,7 @@ def temporal_astar(
         heuristic_fn=heuristic_fn,
         start_tick=start_tick,
         max_ticks=max_ticks,
+        step_penalty_fn=step_penalty_fn,
     )
 
 
@@ -171,6 +182,7 @@ def find_escape_path(
     start: Cell | None = None,
     start_tick: int = 0,
     max_ticks: int | None = None,
+    step_penalty_fn: Callable[[Cell, int], float] | None = None,
 ) -> list[Cell] | None:
     """Encontra o caminho mais rápido até qualquer célula segura pelo resto da timeline."""
     origin = start if start is not None else player_cell(player)
@@ -183,6 +195,7 @@ def find_escape_path(
         heuristic_fn=lambda _: 0,
         start_tick=start_tick,
         max_ticks=max_ticks,
+        step_penalty_fn=step_penalty_fn,
     )
 
 
