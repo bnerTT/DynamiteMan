@@ -265,7 +265,7 @@ def gen_players() -> list[Player]:
         (1, Position(0, 0), Direction.RIGHT, Human()),
         (2, Position(8, 0), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
         (3, Position(0, 8), Direction.RIGHT, DeterministicAgent(config=DETERMINISTIC_CONFIG)),
-        (4, Position(8, 8), Direction.LEFT, IdleController()),
+        (4, Position(8, 8), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
     ]
     
     players = []
