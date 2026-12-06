@@ -5,7 +5,7 @@ from agents.utils import Cell, get_player, neighbors, player_cell, ticks_per_cel
 from core.commands.gamerules import MOVE_DELTAS, is_flame
 from core.vos.action import Action
 from core.vos.gamestate import Gamestate
-from core.vos.walls import Wall
+from core.vos.walls import POWERUPS, Wall
 
 CORNERED_THRESHOLD = 5
 
@@ -67,7 +67,10 @@ def compute_voronoi(
         next_t = t + step_cost[pid]
         for nx, ny in neighbors(gs, cell):
             nxt = (nx, ny)
-            if gs.grid_walls[ny][nx] != Wall.EMPTY:
+            if (
+                gs.grid_walls[ny][nx] != Wall.EMPTY
+                and gs.grid_walls[ny][nx] not in POWERUPS
+            ):
                 continue
             if nxt in blocked or is_flame(gs, nx, ny):
                 continue
@@ -164,7 +167,10 @@ def _reachable_area(gs: Gamestate, start: Cell, blocked: set[Cell]) -> int:
             nxt = (nx, ny)
             if nxt in visited or nxt in blocked:
                 continue
-            if gs.grid_walls[ny][nx] != Wall.EMPTY or is_flame(gs, nx, ny):
+            if (
+                (gs.grid_walls[ny][nx] != Wall.EMPTY and gs.grid_walls[ny][nx] not in POWERUPS)
+                or is_flame(gs, nx, ny)
+            ):
                 continue
             visited.add(nxt)
             queue.append(nxt)

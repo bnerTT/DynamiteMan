@@ -13,7 +13,6 @@ from agents.qlearning.voronoi import (
     is_cornered,
 )
 from core.commands.gamerules import MOVE_DELTAS, update_gamestate
-from core.controllers.human import Human
 from core.gateways.graphic import Graphic
 from core.vos.action import Action
 from core.vos.gamestate import Gamestate
@@ -42,10 +41,10 @@ def discover_qtables(current_path: str) -> list[str]:
 
 
 def build_session_gamestate(qtable_path: str, use_voronoi: bool) -> Gamestate:
-    """Reaproveita o mapa de main.py, injetando a Q-Table e o modo Voronoi escolhidos nos bots."""
+    """Reaproveita o mapa e controllers de main.py (mantendo P3 Determinístico), injetando Q-Table e Voronoi nos agentes Q-Learning."""
     gs = gen_gamestate()
     for p in gs.players:
-        if isinstance(p.controller, Human):
+        if not isinstance(p.controller, QLearningAgent):
             continue
         p.controller = QLearningAgent.load(
             path=qtable_path,

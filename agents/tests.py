@@ -1,9 +1,12 @@
 import unittest
 
 from agents.pathfinding import (
+    can_safely_plant_bomb,
+    check_mate,
     find_action_sequence,
     find_escape_path,
     path_to_actions,
+    safe_actions,
     safe_move_actions,
     temporal_astar,
 )
@@ -323,6 +326,57 @@ class TestTemporalPathfinding(unittest.TestCase):
         )
         timeline = build_world_timeline(gs, extra_bombs=[hypothetical])
         self.assertIsNone(find_escape_path(timeline, p1))
+
+    def test_safe_actions_filtra_action_bomb(self) -> None:
+        # Corredor 2x1: plantar bomba com raio 2 mata o próprio jogador -> BOMB bloqueada
+        p1 = make_player(1, 0.0, 0.0)
+        gs_trap = Gamestate(
+            width=2,
+            height=1,
+            grid_walls=[[Wall.EMPTY, Wall.EMPTY]],
+            flames_grid=[[-1, -1]],
+            players=[p1],
+        )
+        self.assertFalse(can_safely_plant_bomb(gs_trap, p1))
+        self.assertNotIn(Action.BOMB, safe_actions(gs_trap, p1))
+
+        # Mapa 4x1: há célula segura em (3, 0) -> BOMB permitida
+        gs_open = Gamestate(
+            width=4,
+            height=1,
+            grid_walls=[[Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY]],
+            flames_grid=[[-1, -1, -1, -1]],
+            players=[p1],
+        )
+        self.assertTrue(can_safely_plant_bomb(gs_open, p1))
+        self.assertIn(Action.BOMB, safe_actions(gs_open, p1))
+
+        # Sem capacidade de bomba -> BOMB bloqueada
+        p1.active_bombs = p1.bomb_capacity
+        self.assertFalse(can_safely_plant_bomb(gs_open, p1))
+        self.assertNotIn(Action.BOMB, safe_actions(gs_open, p1))
+
+    def test_check_mate_prende_inimigo_em_beco(self) -> None:
+        # Inimigo p2 está no fundo do beco (0, 0); plantar bomba em (1, 0) sela a única saída
+        p1 = make_player(1, 2.0, 0.0)
+        p2 = make_player(2, 0.0, 0.0)
+        gs = Gamestate(
+            width=4,
+            height=1,
+            grid_walls=[[Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY]],
+            flames_grid=[[-1, -1, -1, -1]],
+            players=[p1, p2],
+        )
+
+        # Bomba em (1, 0) bloqueia a saída de p2 e o alcança (raio 2) -> xeque-mate!
+        self.assertTrue(check_mate(gs, Position(1, 0), p2))
+
+        # Bomba em (3, 0) não alcança (0, 0) -> p2 continua seguro, não é xeque-mate
+        self.assertFalse(check_mate(gs, Position(3, 0), p2))
+
+        # Se p2 já estiver morto, check_mate retorna False
+        p2.alive = False
+        self.assertFalse(check_mate(gs, Position(1, 0), p2))
 
 
 if __name__ == "__main__":

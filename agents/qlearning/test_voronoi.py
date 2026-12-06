@@ -84,6 +84,22 @@ class TestVoronoi(unittest.TestCase):
 
         self.assertTrue(voronoi_traps_enemy(gs, 1, trap_threshold=2))
 
+    def test_powerup_nao_bloqueia_expansao_voronoi(self) -> None:
+        # Power-up no meio do corredor 5x1 deve ser atravessável pelo Voronoi
+        p1 = make_player(1, 0.0, 0.0)
+        p2 = make_player(2, 4.0, 0.0)
+        gs = Gamestate(
+            width=5,
+            height=1,
+            grid_walls=[[Wall.EMPTY, Wall.POWERUP_HIP_O1, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY]],
+            flames_grid=[[-1] * 5],
+            players=[p1, p2],
+        )
+
+        v = compute_voronoi(gs)
+        self.assertEqual(v.areas[1], 2)
+        self.assertEqual(v.owners[(1, 0)], 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
