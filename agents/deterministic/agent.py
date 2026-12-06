@@ -1,0 +1,214 @@
+from dataclasses import dataclass, replace
+from enum import Enum, auto
+from typing import Any
+
+from agents.deterministic.modes import (
+    break_boxes_action,
+    pick_best_box_target,
+    pick_best_survive_cell,
+    survive_action,
+)
+from agents.deterministic.scoring import (
+    BreakBoxesWeights,
+    PathPenaltyWeights,
+    SurviveWeights,
+    nearest_enemy_distance,
+)
+from agents.pathfinding import safe_move_actions
+from agents.utils import (
+    Cell,
+    WorldTimeline,
+    build_world_timeline,
+    get_enemies,
+    get_player,
+    is_centered,
+    is_in_danger,
+    player_cell,
+)
+from core.ports.controller import Controller
+from core.vos.action import Action
+from core.vos.gamestate import Gamestate
+
+
+class AgentMode(Enum):
+    SURVIVE = auto()
+    BREAK_BOXES = auto()
+    COLLECT = auto()  # Reservado para implementação futura
+    ATTACK = auto()   # Reservado para implementação futura
+
+
+@dataclass(frozen=True)
+class FSMConfig:
+    """Parâmetros de transição da máquina de estados do agente determinístico."""
+
+    coward_enemy_distance: int = 2  # Inimigo a <= N passos aciona SURVIVE (modo covarde)
+    min_safe_moves: int = 2         # Menos que N saídas seguras aciona SURVIVE
+    blast_radius: int = 2           # Raio da bomba considerado no planejamento
+    enable_collect: bool = False    # Reservado para o modo COLLECT
+    enable_attack: bool = False     # Reservado para o modo ATTACK
+
+
+class DeterministicAgent(Controller):
+    """Agente determinístico baseado em Máquina de Estados (FSM) + A* temporal ponderado.
+
+    Aceita um mapa simples (`dict`) de configuração tanto na criação quanto em runtime
+    via `update_config(...)`:
+
+        {
+            "fsm": {"coward_enemy_distance": 2, ...},
+            "survive": {"max_distance": 4, "enemy_distance": 3.0, ...},
+            "break_boxes": {"box_hit": 10.0, "travel_cost": 2.0, ...},
+            "path": {"enemy_adjacent": 25.0, "future_danger": 15.0, ...},
+        }
+    """
+
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
+        self.fsm: FSMConfig = FSMConfig()
+        self.survive_weights: SurviveWeights = SurviveWeights()
+        self.break_boxes_weights: BreakBoxesWeights = BreakBoxesWeights()
+        self.path_weights: PathPenaltyWeights = PathPenaltyWeights()
+
+        self.mode: AgentMode = AgentMode.BREAK_BOXES
+        self.current_target: Cell | None = None
+        self.current_action: Action = Action.IDLE
+
+        if config:
+            self.update_config(config)
+
+    def update_config(self, config: dict[str, Any]) -> None:
+        """Atualiza parâmetros da FSM e dos pesos em runtime a partir de um dicionário."""
+        valid_sections = {"fsm", "survive", "break_boxes", "path"}
+        unknown = set(config.keys()) - valid_sections
+        if unknown:
+            raise ValueError(
+                f"Seções de configuração desconhecidas: {sorted(unknown)}. "
+                f"Use apenas: {sorted(valid_sections)}."
+            )
+
+        if "fsm" in config:
+            self.fsm = replace(self.fsm, **config["fsm"])
+        if "survive" in config:
+            self.survive_weights = replace(self.survive_weights, **config["survive"])
+        if "break_boxes" in config:
+            self.break_boxes_weights = replace(
+                self.break_boxes_weights, **config["break_boxes"]
+            )
+        if "path" in config:
+            self.path_weights = replace(self.path_weights, **config["path"])
+
+    def _choose_mode(
+        self,
+        gs: Gamestate,
+        timeline: WorldTimeline,
+        player_id: int,
+    ) -> tuple[AgentMode, Cell | None]:
+        """Decide o próximo modo da FSM e o alvo correspondente (quando aplicável)."""
+        player = get_player(gs, player_id)
+        enemies = get_enemies(gs, player_id)
+        origin = player_cell(player)
+
+        # 1. Override de emergência: célula atual em perigo -> escapa já
+        if is_in_danger(player, timeline):
+            return AgentMode.SURVIVE, None
+
+        # 2. Sem bombas disponíveis -> joga defensivo enquanto espera a bomba explodir
+        if player.active_bombs >= player.bomb_capacity:
+            target = pick_best_survive_cell(
+                gs,
+                timeline,
+                player,
+                enemies=enemies,
+                weights=self.survive_weights,
+                current_target=self.current_target if self.mode == AgentMode.SURVIVE else None,
+            )
+            return AgentMode.SURVIVE, target
+
+        # 3. Mobilidade crítica -> recua para posição mais aberta
+        if len(safe_move_actions(timeline, player)) < self.fsm.min_safe_moves:
+            target = pick_best_survive_cell(
+                gs,
+                timeline,
+                player,
+                enemies=enemies,
+                weights=self.survive_weights,
+                current_target=self.current_target if self.mode == AgentMode.SURVIVE else None,
+            )
+            return AgentMode.SURVIVE, target
+
+        # 4. Modo covarde: inimigo muito perto -> afasta-se
+        if enemies and nearest_enemy_distance(origin, enemies) <= self.fsm.coward_enemy_distance:
+            target = pick_best_survive_cell(
+                gs,
+                timeline,
+                player,
+                enemies=enemies,
+                weights=self.survive_weights,
+                current_target=self.current_target if self.mode == AgentMode.SURVIVE else None,
+            )
+            return AgentMode.SURVIVE, target
+
+        # (Futuro) 5. COLLECT (quando self.fsm.enable_collect for True)
+        # (Futuro) 6. ATTACK  (quando self.fsm.enable_attack for True)
+
+        # 7. Modo produtivo padrão: quebrar caixas alcançáveis
+        box_target = pick_best_box_target(
+            gs,
+            timeline,
+            player,
+            enemies=enemies,
+            blast_radius=self.fsm.blast_radius,
+            weights=self.break_boxes_weights,
+            current_target=self.current_target if self.mode == AgentMode.BREAK_BOXES else None,
+        )
+        if box_target is not None:
+            return AgentMode.BREAK_BOXES, box_target
+
+        # 8. Fallback: sem caixas alcançáveis -> posicionamento defensivo
+        survive_target = pick_best_survive_cell(
+            gs,
+            timeline,
+            player,
+            enemies=enemies,
+            weights=self.survive_weights,
+            current_target=self.current_target if self.mode == AgentMode.SURVIVE else None,
+        )
+        return AgentMode.SURVIVE, survive_target
+
+    def get_actions(self, state: Gamestate, player_id: int) -> list[Action]:
+        player = get_player(state, player_id)
+        if not player.alive:
+            return [Action.IDLE]
+
+        # Continua o movimento atual entre centros de célula para andar de forma suave
+        if not is_centered(player):
+            return [self.current_action]
+
+        timeline = build_world_timeline(state)
+        next_mode, next_target = self._choose_mode(state, timeline, player_id)
+
+        self.mode = next_mode
+        self.current_target = next_target
+
+        if self.mode == AgentMode.BREAK_BOXES:
+            actions = break_boxes_action(
+                gs=state,
+                player=player,
+                timeline=timeline,
+                blast_radius=self.fsm.blast_radius,
+                weights=self.break_boxes_weights,
+                survive_weights=self.survive_weights,
+                path_weights=self.path_weights,
+                current_target=self.current_target,
+            )
+        else:
+            actions = survive_action(
+                gs=state,
+                player=player,
+                timeline=timeline,
+                weights=self.survive_weights,
+                path_weights=self.path_weights,
+                current_target=self.current_target,
+            )
+
+        self.current_action = actions[0] if actions else Action.IDLE
+        return [self.current_action]
