@@ -9,7 +9,7 @@ from core.vos.action import Action
 from core.vos.direction import Direction
 from core.vos.gamestate import Gamestate
 from core.vos.position import Position
-from core.vos.walls import Wall
+from core.vos.walls import POWERUPS, Wall
 
 MOVE_DELTAS = {
     Action.UP: (0, -1, Direction.DOWN),
@@ -98,8 +98,8 @@ def is_walkable(gs: Gamestate, x: int, y: int, player: Player | None = None) -> 
     if not is_inside_map(gs, newPos):
         return False
 
-    # Se tem parede no caminho
-    if gs.grid_walls[y][x] != Wall.EMPTY:
+    # Se tem parede no caminho (power-ups são caminháveis)
+    if gs.grid_walls[y][x] != Wall.EMPTY and gs.grid_walls[y][x] not in POWERUPS:
         return False
 
     # Verifica se pretende pisar em uma bomba.
@@ -229,6 +229,13 @@ def apply_tick(gs: Gamestate, actions_by_player: dict[int, list[Action]]) -> Non
         if is_flame(gs, px, py):
             player.alive = False
             someone_died = True
+        elif (
+            abs(player.pos.x - px) <= 0.01
+            and abs(player.pos.y - py) <= 0.01
+            and gs.grid_walls[py][px] in POWERUPS
+        ):
+            # Coleta hipotética ao chegar ao centro da célula.
+            gs.grid_walls[py][px] = Wall.EMPTY
 
     if someone_died:
         alive_ids = [p.id for p in gs.players if p.alive]

@@ -1,12 +1,18 @@
 from agents.deterministic.scoring import (
     BreakBoxesWeights,
+    CollectWeights,
     PathPenaltyWeights,
     SurviveWeights,
     count_boxes_hit_by_bomb,
     make_path_penalty_fn,
     reachable_cells,
     score_box_target_cell,
+    score_collect_cell,
     score_survive_cell,
+)
+from agents.inteligence.ports.portsIn.searchInteligence import SearchInteligence
+from agents.inteligence.useCase.SearchInteligenteUseCase import (
+    SearchInteligenteUseCase,
 )
 from agents.pathfinding import (
     can_safely_plant_bomb,
@@ -231,6 +237,108 @@ def break_boxes_action(
         )
 
     # 4. Navega até o ponto ideal evitando rotas perigosas
+    penalty_fn = make_path_penalty_fn(gs, tl, player, enemies, weights=path_weights)
+    path = temporal_astar(
+        timeline=tl,
+        player=player,
+        start=origin,
+        goal=target,
+        require_safe_goal=True,
+        step_penalty_fn=penalty_fn,
+    )
+    action = _first_action_from_path(path)
+    if action is not None:
+        return [action]
+
+    return _safe_fallback_action(tl, player)
+
+
+def pick_best_collect_target(
+    gs: Gamestate,
+    timeline: WorldTimeline,
+    player: Player,
+    search_use_case: SearchInteligence | None = None,
+    enemies: list[Player] | None = None,
+    weights: CollectWeights = CollectWeights(),
+    max_distance: int | None = None,
+    current_target: Cell | None = None,
+) -> Cell | None:
+    """Usa `SearchInteligence` para localizar power-ups e escolhe o melhor alcançável e seguro."""
+    finder = search_use_case if search_use_case is not None else SearchInteligenteUseCase()
+    tesouros = finder.coleta(grid=gs.grid_walls, posicaoPersonagem=player.pos)
+    if not tesouros:
+        return None
+
+    enemy_list = enemies if enemies is not None else get_enemies(gs, player.id)
+    horizon_dist = max_distance if max_distance is not None else weights.max_distance
+    distances = reachable_cells(gs, player, max_distance=horizon_dist)
+
+    best_cell: Cell | None = None
+    best_score = float("-inf")
+
+    for tesouro in tesouros:
+        cell = tesouro.coordenadas
+        if cell not in distances:
+            continue
+        if timeline.is_cell_ever_in_danger(cell, from_tick=0):
+            continue
+
+        score = score_collect_cell(
+            gs=gs,
+            player=player,
+            cell=cell,
+            enemies=enemy_list,
+            distance=distances[cell],
+            weights=weights,
+            is_current_target=(cell == current_target),
+        )
+        if score > best_score:
+            best_score = score
+            best_cell = cell
+
+    return best_cell
+
+
+def collect_action(
+    gs: Gamestate,
+    player: Player,
+    timeline: WorldTimeline | None = None,
+    search_use_case: SearchInteligence | None = None,
+    weights: CollectWeights = CollectWeights(),
+    survive_weights: SurviveWeights = SurviveWeights(),
+    path_weights: PathPenaltyWeights = PathPenaltyWeights(),
+    max_distance: int | None = None,
+    current_target: Cell | None = None,
+) -> list[Action]:
+    """Modo COLLECT: navega de forma segura até o melhor power-up encontrado pelo powerup-search."""
+    if not player.alive:
+        return [Action.IDLE]
+
+    tl = timeline if timeline is not None else build_world_timeline(gs)
+
+    if is_in_danger(player, tl):
+        return survive_action(
+            gs, player, timeline=tl, weights=survive_weights, path_weights=path_weights
+        )
+
+    enemies = get_enemies(gs, player.id)
+    origin = player_cell(player)
+    target = pick_best_collect_target(
+        gs=gs,
+        timeline=tl,
+        player=player,
+        search_use_case=search_use_case,
+        enemies=enemies,
+        weights=weights,
+        max_distance=max_distance,
+        current_target=current_target,
+    )
+
+    if target is None or target == origin:
+        return survive_action(
+            gs, player, timeline=tl, weights=survive_weights, path_weights=path_weights
+        )
+
     penalty_fn = make_path_penalty_fn(gs, tl, player, enemies, weights=path_weights)
     path = temporal_astar(
         timeline=tl,

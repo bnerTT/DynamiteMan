@@ -306,6 +306,35 @@ class TestDeterministicAgentFSM(unittest.TestCase):
         self.assertTrue(p1.alive)
         self.assertEqual(gs.grid_walls[0][2], Wall.EMPTY)
 
+    def test_fsm_collects_reachable_powerup_and_ignores_blocked_one(self) -> None:
+        agent = DeterministicAgent(config={"fsm": {"enable_collect": True}})
+        p1 = make_player(1, 0.0, 0.0)
+        p1.controller = agent
+        # Power-up acessível em (2, 0); power-up isolado por concreto em (0, 2)
+        grid = [
+            [Wall.EMPTY, Wall.EMPTY, Wall.POWERUP_HIP_O1, Wall.EMPTY],
+            [Wall.CONCRETE, Wall.CONCRETE, Wall.EMPTY, Wall.EMPTY],
+            [Wall.POWERUP_HIP_O2, Wall.CONCRETE, Wall.EMPTY, Wall.EMPTY],
+        ]
+        gs = Gamestate(
+            width=4,
+            height=3,
+            grid_walls=grid,
+            flames_grid=[[-1] * 4 for _ in range(3)],
+            players=[p1],
+        )
+
+        saw_collect = False
+        for _ in range(40):
+            update_gamestate(gs)
+            if agent.mode == AgentMode.COLLECT:
+                saw_collect = True
+
+        self.assertTrue(saw_collect)
+        # Coletou o acessível em (2, 0) e não travou tentando pegar o isolado em (0, 2)
+        self.assertEqual(gs.grid_walls[0][2], Wall.EMPTY)
+        self.assertEqual(gs.grid_walls[2][0], Wall.POWERUP_HIP_O2)
+
 
 if __name__ == "__main__":
     unittest.main()

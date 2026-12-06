@@ -21,6 +21,7 @@ DETERMINISTIC_CONFIG: dict = {
         "coward_enemy_distance": 2,
         "min_safe_moves": 2,
         "blast_radius": 2,
+        "enable_collect": True,
     },
     "survive": {
         "max_distance": 4,
@@ -42,6 +43,14 @@ DETERMINISTIC_CONFIG: dict = {
         "enemy_too_close_penalty": 6.0,
         "enemy_safe_distance": 2,
         "target_hysteresis_bonus": 2.0,
+    },
+    "collect": {
+        "max_distance": None,
+        "base_reward": 20.0,
+        "travel_cost": 2.0,
+        "free_neighbor": 1.0,
+        "enemy_closer_penalty": 10.0,
+        "target_hysteresis_bonus": 2.5,
     },
     "path": {
         "enemy_adjacent": 25.0,
@@ -232,6 +241,10 @@ def gen_gamestate() -> Gamestate:
             Wall.EMPTY,
         ],
     ]
+    grid_walls[0][6] = Wall.POWERUP_HIP_O1
+    grid_walls[2][4] = Wall.POWERUP_HIP_O2
+    grid_walls[6][2] = Wall.POWERUP_HIP_O3
+
     flames_grid = [
         [-1 for _ in range(width)]
         for _ in range(height)

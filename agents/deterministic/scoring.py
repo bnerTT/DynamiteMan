@@ -53,6 +53,21 @@ class BreakBoxesWeights:
 
 
 @dataclass(frozen=True)
+class CollectWeights:
+    """Pesos e parâmetros configuráveis do modo COLLECT (busca de power-ups).
+
+    Quanto maior a pontuação final, maior a prioridade do power-up como destino.
+    """
+
+    max_distance: int | None = None    # Raio máximo de busca por power-ups (None = mapa inteiro)
+    base_reward: float = 20.0          # Recompensa base de coletar um power-up
+    travel_cost: float = 2.0           # Custo por passo até o power-up
+    free_neighbor: float = 1.0         # Preferência por power-ups em áreas abertas
+    enemy_closer_penalty: float = 10.0  # Penalidade se um inimigo estiver mais perto do item
+    target_hysteresis_bonus: float = 2.5  # Bônus para manter o power-up alvo anterior
+
+
+@dataclass(frozen=True)
 class PathPenaltyWeights:
     """Penalidades (sempre >= 0) somadas ao custo `g` de cada passo do A* temporal.
 
@@ -228,6 +243,31 @@ def score_box_target_cell(
 
     if enemies and enemy_dist <= weights.enemy_safe_distance:
         score -= weights.enemy_too_close_penalty
+    if is_current_target:
+        score += weights.target_hysteresis_bonus
+
+    return score
+
+
+def score_collect_cell(
+    gs: Gamestate,
+    player: Player,
+    cell: Cell,
+    enemies: list[Player],
+    distance: int,
+    weights: CollectWeights = CollectWeights(),
+    is_current_target: bool = False,
+) -> float:
+    """Calcula quão vantajoso é coletar o power-up localizado em `cell`."""
+    free_exits = count_free_neighbors(gs, cell, player)
+    enemy_dist = nearest_enemy_distance(cell, enemies)
+
+    score = weights.base_reward
+    score += free_exits * weights.free_neighbor
+    score -= distance * weights.travel_cost
+
+    if enemies and enemy_dist < distance:
+        score -= weights.enemy_closer_penalty
     if is_current_target:
         score += weights.target_hysteresis_bonus
 

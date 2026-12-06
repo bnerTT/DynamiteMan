@@ -5,12 +5,15 @@ from agents.deterministic.agent import (
 )
 from agents.deterministic.modes import (
     break_boxes_action,
+    collect_action,
     pick_best_box_target,
+    pick_best_collect_target,
     pick_best_survive_cell,
     survive_action,
 )
 from agents.deterministic.scoring import (
     BreakBoxesWeights,
+    CollectWeights,
     PathPenaltyWeights,
     SurviveWeights,
     count_boxes_hit_by_bomb,
@@ -21,17 +24,20 @@ from agents.deterministic.scoring import (
     nearest_enemy_distance,
     reachable_cells,
     score_box_target_cell,
+    score_collect_cell,
     score_survive_cell,
 )
 
 __all__ = [
     "AgentMode",
     "BreakBoxesWeights",
+    "CollectWeights",
     "DeterministicAgent",
     "FSMConfig",
     "PathPenaltyWeights",
     "SurviveWeights",
     "break_boxes_action",
+    "collect_action",
     "count_boxes_hit_by_bomb",
     "count_free_neighbors",
     "is_aligned_with_any",
@@ -39,9 +45,11 @@ __all__ = [
     "manhattan",
     "nearest_enemy_distance",
     "pick_best_box_target",
+    "pick_best_collect_target",
     "pick_best_survive_cell",
     "reachable_cells",
     "score_box_target_cell",
+    "score_collect_cell",
     "score_survive_cell",
     "survive_action",
 ]
