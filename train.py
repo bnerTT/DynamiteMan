@@ -20,18 +20,39 @@ from agents.utils import (
     player_cell,
     ticks_per_cell,
 )
-from core.commands.gamerules import apply_tick
+from core.commands.gamerules import BASE_SPEED, apply_starting_buffs, apply_tick
+from core.commands.mapgen import generate_random_map
 from core.entities.player import Player
 from core.ports.controller import Controller
 from core.vos.action import Action
 from core.vos.direction import Direction
-from core.vos.gamestate import Gamestate
+from core.vos.gamestate import Gamestate, SuddenDeathConfig
 from core.vos.position import Position
 from core.vos.walls import Wall
 
 MODEL_PATH = "agents/qtable.pkl"
 EPISODES = 2000
 MAX_TICKS_PER_EPISODE = 1800  # 30 segundos de jogo (a 60 ticks/s)
+
+# Parâmetros de treino (permite treinar o Q-Learning em desvantagem contra bots bufados)
+TRAINING_CONFIG: dict = {
+    "random_map": True,
+    "box_density": 0.55,
+    "powerup_drop_rate": 0.35,
+    "bot_buffs": {
+        "extra_bombs": 0,   # Ex.: 1 ou 2 para dar mais bombas aos bots oponentes
+        "extra_fire": 0,    # Ex.: 1 para dar maior alcance de explosão aos bots
+        "extra_speed": 0,   # Ex.: 1 para deixar os bots mais rápidos que o Q-Learning
+    },
+    "sudden_death": {
+        "enabled": False,
+        "start_tick": 900,
+        "max_ticks": MAX_TICKS_PER_EPISODE,
+        "cell_interval_ticks": 10,
+        "ring_pause_ticks": 60,
+        "speedup_factor": 0.85,
+    },
+}
 
 
 class RandomWalkBot(Controller):
@@ -42,6 +63,8 @@ class RandomWalkBot(Controller):
 
     def get_actions(self, state: Gamestate, player_id: int) -> list[Action]:
         me = get_player(state, player_id)
+        if not me.alive:
+            return [Action.IDLE]
         if not is_centered(me):
             return [self.current_dir]
 
@@ -52,26 +75,28 @@ class RandomWalkBot(Controller):
         return [self.current_dir]
 
 
-def make_training_gamestate(controllers: list[Controller]) -> Gamestate:
+def make_training_gamestate(
+    controllers: list[Controller],
+    bot_buffs: dict[str, int] | None = None,
+    powerup_drop_rate: float = 0.35,
+    random_map: bool = True,
+    box_density: float = 0.55,
+    sudden_death: SuddenDeathConfig | None = None,
+) -> Gamestate:
     width, height = 9, 9
-    grid_walls = [
-        [Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY],
-        [Wall.EMPTY, Wall.CONCRETE, Wall.EMPTY, Wall.CONCRETE, Wall.EMPTY, Wall.CONCRETE, Wall.EMPTY, Wall.CONCRETE, Wall.EMPTY],
-        [Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY],
-        [Wall.EMPTY, Wall.CONCRETE, Wall.BOX, Wall.CONCRETE, Wall.BOX, Wall.CONCRETE, Wall.BOX, Wall.CONCRETE, Wall.EMPTY],
-        [Wall.EMPTY, Wall.BOX, Wall.BOX, Wall.BOX, Wall.BOX, Wall.BOX, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY],
-        [Wall.EMPTY, Wall.CONCRETE, Wall.BOX, Wall.CONCRETE, Wall.EMPTY, Wall.CONCRETE, Wall.BOX, Wall.CONCRETE, Wall.EMPTY],
-        [Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY],
-        [Wall.EMPTY, Wall.CONCRETE, Wall.EMPTY, Wall.CONCRETE, Wall.EMPTY, Wall.CONCRETE, Wall.EMPTY, Wall.CONCRETE, Wall.EMPTY],
-        [Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY],
-    ]
+    grid_walls = generate_random_map(
+        width=width,
+        height=height,
+        box_density=box_density,
+        seed=None if random_map else 42,
+    )
     flames_grid = [[-1 for _ in range(width)] for _ in range(height)]
 
     starts = [
         (1, Position(0, 0), Direction.RIGHT),
-        (2, Position(8, 0), Direction.LEFT),
-        (3, Position(0, 8), Direction.RIGHT),
-        (4, Position(8, 8), Direction.LEFT),
+        (2, Position(width - 1, 0), Direction.LEFT),
+        (3, Position(0, height - 1), Direction.RIGHT),
+        (4, Position(width - 1, height - 1), Direction.LEFT),
     ]
     players: list[Player] = []
     for (pid, pos, facing), ctrl in zip(starts, controllers):
@@ -80,10 +105,17 @@ def make_training_gamestate(controllers: list[Controller]) -> Gamestate:
         p.pos = pos
         p.facing = facing
         p.alive = True
-        p.speed = 1
+        p.speed = BASE_SPEED
         p.bomb_capacity = 1
         p.active_bombs = 0
+        p.blast_radius = 2
+        p.speed_powerups = 0
         p.controller = ctrl
+
+        # Aplica buffs nos bots oponentes (pid != 1) para treinar o Q-Learning em desvantagem
+        if pid != 1 and bot_buffs:
+            apply_starting_buffs(p, **bot_buffs)
+
         players.append(p)
 
     return Gamestate(
@@ -92,17 +124,32 @@ def make_training_gamestate(controllers: list[Controller]) -> Gamestate:
         grid_walls=grid_walls,
         flames_grid=flames_grid,
         players=players,
+        powerup_drop_rate=powerup_drop_rate,
+        sudden_death=sudden_death if sudden_death is not None else SuddenDeathConfig(),
     )
 
 
-def train(episodes: int = EPISODES, save_path: str = MODEL_PATH) -> None:
+def train(
+    episodes: int = EPISODES,
+    save_path: str = MODEL_PATH,
+    config: dict | None = None,
+) -> None:
+    cfg = config if config is not None else TRAINING_CONFIG
+    sd_cfg = SuddenDeathConfig(**cfg.get("sudden_death", {}))
     agent = QLearningAgent(alpha=0.1, gamma=0.95, epsilon=1.0, training=True)
     wins = 0
     total_reward_window = 0.0
 
     for ep in range(1, episodes + 1):
         bots = [RandomWalkBot(), RandomWalkBot(), RandomWalkBot()]
-        gs = make_training_gamestate([agent, *bots])
+        gs = make_training_gamestate(
+            [agent, *bots],
+            bot_buffs=cfg.get("bot_buffs"),
+            powerup_drop_rate=cfg.get("powerup_drop_rate", 0.35),
+            random_map=cfg.get("random_map", True),
+            box_density=cfg.get("box_density", 0.55),
+            sudden_death=sd_cfg,
+        )
         me = get_player(gs, 1)
         ep_reward = 0.0
 

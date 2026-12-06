@@ -8,10 +8,13 @@ from core.commands.gamerules import (
     is_walkable,
     process_bombs,
     process_fires,
+    process_sudden_death,
 )
+from core.commands.mapgen import build_sudden_death_spiral
 from core.entities.bomb import Bomb
 from core.entities.player import Player
 from core.vos.gamestate import Gamestate
+from core.vos.walls import Wall
 
 Cell = tuple[int, int]
 
@@ -46,7 +49,7 @@ def neighbors(gs: Gamestate, cell: Cell) -> list[Cell]:
 
 def ticks_per_cell(player: Player) -> int:
     step = STEP_SIZE * player.speed
-    return math.ceil(1.0 / step)
+    return max(1, math.ceil(1.0 / step - 1e-9))
 
 
 class WorldTimeline:
@@ -82,10 +85,11 @@ class WorldTimeline:
         return self._states[start_idx : end_idx + 1]
 
     def is_safe_during(self, cell: Cell, start_tick: int, end_tick: int) -> bool:
-        """True se não há fogo em `cell` durante todo o intervalo [start_tick, end_tick]."""
+        """True se não há fogo nem bloco de Sudden Death em `cell` no intervalo [start_tick, end_tick]."""
         x, y = cell
         return all(
-            not is_flame(st, x, y) for st in self.states_during(start_tick, end_tick)
+            not is_flame(st, x, y) and st.grid_walls[y][x] != Wall.CONCRETE
+            for st in self.states_during(start_tick, end_tick)
         )
 
     def is_walkable_during(
@@ -99,17 +103,42 @@ class WorldTimeline:
         )
 
     def is_cell_ever_in_danger(self, cell: Cell, from_tick: int = 0) -> bool:
-        """True se `cell` tem ou terá fogo em algum instante a partir de `from_tick`."""
+        """True se `cell` tem ou terá fogo/esmagamento em algum instante a partir de `from_tick`."""
         x, y = cell
         start_idx = bisect_right(self._ticks, max(0, from_tick)) - 1
-        return any(is_flame(st, x, y) for st in self._states[start_idx:])
+        return any(
+            is_flame(st, x, y) or st.grid_walls[y][x] == Wall.CONCRETE
+            for st in self._states[start_idx:]
+        )
+
+
+def _next_sudden_death_dt(sim: Gamestate, t: int, lookahead: int) -> int | None:
+    cfg = sim.sudden_death
+    if not cfg.enabled:
+        return None
+    spiral_len = len(build_sudden_death_spiral(sim.width, sim.height))
+    if sim.sudden_death_index >= spiral_len:
+        return None
+
+    target_tick = (
+        sim.sudden_death_next_tick
+        if sim.sudden_death_next_tick is not None
+        else cfg.start_tick
+    )
+    dt = max(1, target_tick - sim.current_tick)
+    if t + dt > lookahead:
+        return None
+    return dt
 
 
 def build_world_timeline(
-    gs: Gamestate, extra_bombs: list[Bomb] | None = None
+    gs: Gamestate,
+    extra_bombs: list[Bomb] | None = None,
+    sudden_death_lookahead: int = 90,
 ) -> WorldTimeline:
-    """Projeta a evolução de bombas, caixas e fogos usando as regras reais do motor."""
+    """Projeta a evolução de bombas, caixas, fogos e Sudden Death usando as regras reais do motor."""
     sim = clone(gs)
+    sim.powerup_drop_rate = 0.0
 
     if extra_bombs:
         for b in extra_bombs:
@@ -138,18 +167,13 @@ def build_world_timeline(
             ),
             default=None,
         )
+        next_sd = _next_sudden_death_dt(sim, t, sudden_death_lookahead)
 
-        if next_bomb is None and next_fire is None:
+        candidates = [x for x in (next_bomb, next_fire, next_sd) if x is not None]
+        if not candidates:
             break
 
-        if next_bomb is None:
-            dt = next_fire
-        elif next_fire is None:
-            dt = next_bomb
-        else:
-            dt = min(next_bomb, next_fire)
-
-        assert dt is not None
+        dt = min(candidates)
 
         if dt > 1:
             quiet = dt - 1
@@ -161,10 +185,11 @@ def build_world_timeline(
             for b in sim.bombs:
                 b.fuse_ticks -= quiet
 
-        process_fires(sim)
-        process_bombs(sim)
         t += dt
         sim.current_tick += dt
+        process_fires(sim)
+        process_bombs(sim, allow_powerup_drops=False)
+        process_sudden_death(sim)
 
         ticks.append(t)
         states.append(clone(sim))

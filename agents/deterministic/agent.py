@@ -187,7 +187,7 @@ class DeterministicAgent(Controller):
             timeline,
             player,
             enemies=enemies,
-            blast_radius=self.fsm.blast_radius,
+            blast_radius=player.blast_radius,
             weights=self.break_boxes_weights,
             current_target=self.current_target if self.mode == AgentMode.BREAK_BOXES else None,
         )
@@ -236,7 +236,7 @@ class DeterministicAgent(Controller):
                 gs=state,
                 player=player,
                 timeline=timeline,
-                blast_radius=self.fsm.blast_radius,
+                blast_radius=player.blast_radius,
                 weights=self.break_boxes_weights,
                 survive_weights=self.survive_weights,
                 path_weights=self.path_weights,
