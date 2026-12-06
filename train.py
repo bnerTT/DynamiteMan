@@ -1,3 +1,5 @@
+import argparse
+import os
 import random
 
 from agents.qlearning.qlearning import ACTIONS, QLearningAgent
@@ -10,6 +12,7 @@ from agents.qlearning.rl_utils import (
     is_enemy_in_blast_line,
     nearest_enemy_info,
 )
+from agents.qlearning.voronoi import compute_voronoi, min_enemy_area
 from agents.utils import (
     build_world_timeline,
     get_enemies,
@@ -20,7 +23,7 @@ from agents.utils import (
     player_cell,
     ticks_per_cell,
 )
-from core.commands.gamerules import apply_tick
+from core.commands.gamerules import apply_tick, is_walkable
 from core.entities.player import Player
 from core.ports.controller import Controller
 from core.vos.action import Action
@@ -30,12 +33,12 @@ from core.vos.position import Position
 from core.vos.walls import Wall
 
 MODEL_PATH = "agents/qtable.pkl"
-EPISODES = 2000
-MAX_TICKS_PER_EPISODE = 1800  # 30 segundos de jogo (a 60 ticks/s)
+EPISODES = 5000
+MAX_TICKS_PER_EPISODE = 1200  # 20 segundos de jogo (a 60 ticks/s)
 
 
 class RandomWalkBot(Controller):
-    """Bot simples só para gerar oponentes dinâmicos durante o treino."""
+    """Oponente que circula pelo mapa sem se suicidar, forçando o agente a caçá-lo."""
 
     def __init__(self) -> None:
         self.current_dir = Action.IDLE
@@ -45,10 +48,19 @@ class RandomWalkBot(Controller):
         if not is_centered(me):
             return [self.current_dir]
 
-        choices = [Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT, Action.IDLE]
-        self.current_dir = random.choice(choices)
-        if random.random() < 0.04:
-            return [self.current_dir, Action.BOMB]
+        cx, cy = player_cell(me)
+        dir_map = [
+            (Action.UP, 0, -1),
+            (Action.DOWN, 0, 1),
+            (Action.LEFT, -1, 0),
+            (Action.RIGHT, 1, 0),
+        ]
+        walkable = [
+            act
+            for act, dx, dy in dir_map
+            if is_walkable(state, cx + dx, cy + dy, me)
+        ]
+        self.current_dir = random.choice(walkable) if walkable else Action.IDLE
         return [self.current_dir]
 
 
@@ -95,8 +107,39 @@ def make_training_gamestate(controllers: list[Controller]) -> Gamestate:
     )
 
 
-def train(episodes: int = EPISODES, save_path: str = MODEL_PATH) -> None:
-    agent = QLearningAgent(alpha=0.1, gamma=0.95, epsilon=1.0, training=True)
+def train(
+    episodes: int = EPISODES,
+    save_path: str = MODEL_PATH,
+    use_voronoi: bool = True,
+    alpha: float = 0.15,
+    gamma: float = 0.92,
+    max_ticks: int = MAX_TICKS_PER_EPISODE,
+    load_path: str | None = None,
+) -> None:
+    if load_path and os.path.exists(load_path):
+        agent = QLearningAgent.load(load_path, training=True, use_voronoi=use_voronoi)
+        agent.alpha = alpha
+        agent.gamma = gamma
+        agent.epsilon = 0.4
+        print(
+            f"Continuando treino a partir de {load_path} ({len(agent.q_table)} estados) | "
+            f"Voronoi: {'ON' if use_voronoi else 'OFF'}",
+            flush=True,
+        )
+    else:
+        agent = QLearningAgent(
+            alpha=alpha,
+            gamma=gamma,
+            epsilon=1.0,
+            training=True,
+            use_voronoi=use_voronoi,
+        )
+        print(
+            f"Iniciando treino do zero -> {save_path} | Episódios: {episodes} | "
+            f"Voronoi: {'ON' if use_voronoi else 'OFF'}",
+            flush=True,
+        )
+
     wins = 0
     total_reward_window = 0.0
 
@@ -106,13 +149,21 @@ def train(episodes: int = EPISODES, save_path: str = MODEL_PATH) -> None:
         me = get_player(gs, 1)
         ep_reward = 0.0
 
-        # Reaproveita timeline, estado e ações seguras entre macro-passos consecutivos
+        # Reaproveita timeline, voronoi, estado e ações seguras entre macro-passos consecutivos
         timeline = build_world_timeline(gs)
-        plant_ok = can_plant_safely(gs, me)
-        state_key = encode_state(gs, 1, timeline=timeline, can_bomb=plant_ok)
+        voronoi = compute_voronoi(gs) if use_voronoi else None
+        plant_ok = can_plant_safely(gs, me, timeline=timeline)
+        state_key = encode_state(
+            gs,
+            1,
+            timeline=timeline,
+            can_bomb=plant_ok,
+            voronoi=voronoi,
+            include_voronoi=use_voronoi,
+        )
         allowed = get_safe_actions(gs, 1, timeline=timeline, can_bomb=plant_ok)
 
-        while not gs.game_over and me.alive and gs.current_tick < MAX_TICKS_PER_EPISODE:
+        while not gs.game_over and me.alive and gs.current_tick < max_ticks:
             # 1. Captura métricas antes da ação
             cx, cy = player_cell(me)
             prev_in_danger = is_in_danger(me, timeline)
@@ -124,6 +175,8 @@ def train(episodes: int = EPISODES, save_path: str = MODEL_PATH) -> None:
                 gs.grid_walls[ny][nx] == Wall.BOX
                 for nx, ny in neighbors(gs, (cx, cy))
             )
+            prev_my_area = voronoi.areas.get(1, 0) if voronoi is not None else 0
+            prev_min_enemy = min_enemy_area(voronoi, 1) if voronoi is not None else 0
 
             # 2. Escolhe a macro-ação entre as ações seguras da develop
             action_idx = agent.choose_action_index(state_key, allowed_actions=allowed)
@@ -150,8 +203,14 @@ def train(episodes: int = EPISODES, save_path: str = MODEL_PATH) -> None:
                 apply_tick(gs, actions_map)
 
             # 4. Calcula próximo estado, recompensa e atualiza Q-Table
-            done = gs.game_over or not me.alive
+            timed_out = (
+                not gs.game_over
+                and me.alive
+                and gs.current_tick >= max_ticks
+            )
+            done = gs.game_over or not me.alive or timed_out
             next_timeline = build_world_timeline(gs)
+            next_voronoi = compute_voronoi(gs) if use_voronoi else None
             reward = compute_reward(
                 prev_in_danger=prev_in_danger,
                 prev_boxes=prev_boxes,
@@ -163,6 +222,11 @@ def train(episodes: int = EPISODES, save_path: str = MODEL_PATH) -> None:
                 gs=gs,
                 player_id=1,
                 timeline=next_timeline,
+                timed_out=timed_out,
+                prev_my_area=prev_my_area,
+                prev_min_enemy_area=prev_min_enemy,
+                voronoi=next_voronoi,
+                use_voronoi=use_voronoi,
             )
 
             if done:
@@ -170,9 +234,14 @@ def train(episodes: int = EPISODES, save_path: str = MODEL_PATH) -> None:
                 next_allowed: list[Action] | None = None
                 next_plant_ok = False
             else:
-                next_plant_ok = can_plant_safely(gs, me)
+                next_plant_ok = can_plant_safely(gs, me, timeline=next_timeline)
                 next_state_key = encode_state(
-                    gs, 1, timeline=next_timeline, can_bomb=next_plant_ok
+                    gs,
+                    1,
+                    timeline=next_timeline,
+                    can_bomb=next_plant_ok,
+                    voronoi=next_voronoi,
+                    include_voronoi=use_voronoi,
                 )
                 next_allowed = get_safe_actions(
                     gs, 1, timeline=next_timeline, can_bomb=next_plant_ok
@@ -189,6 +258,7 @@ def train(episodes: int = EPISODES, save_path: str = MODEL_PATH) -> None:
             ep_reward += reward
 
             timeline = next_timeline
+            voronoi = next_voronoi
             state_key = next_state_key
             allowed = next_allowed if next_allowed is not None else []
             plant_ok = next_plant_ok
@@ -197,22 +267,59 @@ def train(episodes: int = EPISODES, save_path: str = MODEL_PATH) -> None:
             wins += 1
         total_reward_window += ep_reward
 
-        # Decai exploração gradualmente até 5%
-        agent.epsilon = max(0.05, agent.epsilon * 0.998)
+        # Decai exploração mais devagar para explorar bem os estados de combate
+        agent.epsilon = max(0.08, agent.epsilon * 0.9993)
 
         if ep % 100 == 0:
             avg_r = total_reward_window / 100
             print(
                 f"Ep {ep:4d}/{episodes} | Vitórias (100 ep): {wins:2d} | "
                 f"Reward médio: {avg_r:6.2f} | Epsilon: {agent.epsilon:.3f} | "
-                f"Estados: {len(agent.q_table)}"
+                f"Estados: {len(agent.q_table)}",
+                flush=True,
             )
             wins = 0
             total_reward_window = 0.0
 
     agent.save(save_path)
-    print(f"Modelo salvo em {save_path}!")
+    print(f"Modelo salvo em {save_path}!", flush=True)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Treina o agente Q-Learning para DynamiteMan (com ou sem Voronoi)."
+    )
+    parser.add_argument(
+        "-e", "--episodes", type=int, default=EPISODES, help="Número de episódios de treino"
+    )
+    parser.add_argument(
+        "-q", "--qtable", type=str, default=MODEL_PATH, help="Caminho do arquivo .pkl para salvar a Q-Table"
+    )
+    parser.add_argument(
+        "--load", type=str, default=None, help="Carrega uma Q-Table existente para continuar o treino"
+    )
+    parser.add_argument(
+        "--voronoi",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Ativa (--voronoi) ou desativa (--no-voronoi) o algoritmo de Voronoi no treino",
+    )
+    parser.add_argument("--alpha", type=float, default=0.15, help="Taxa de aprendizado (alpha)")
+    parser.add_argument("--gamma", type=float, default=0.92, help="Fator de desconto (gamma)")
+    parser.add_argument(
+        "--max-ticks", type=int, default=MAX_TICKS_PER_EPISODE, help="Limite de ticks por episódio"
+    )
+    return parser.parse_args()
 
 
 if __name__ == "__main__":
-    train()
+    args = parse_args()
+    train(
+        episodes=args.episodes,
+        save_path=args.qtable,
+        use_voronoi=args.voronoi,
+        alpha=args.alpha,
+        gamma=args.gamma,
+        max_ticks=args.max_ticks,
+        load_path=args.load,
+    )
