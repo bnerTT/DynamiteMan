@@ -1,7 +1,16 @@
+from collections import deque
+
 from agents.pathfinding import (
     find_escape_path,
     path_to_actions,
     safe_move_actions,
+)
+from agents.qlearning.voronoi import (
+    CORNERED_THRESHOLD,
+    VoronoiResult,
+    compute_voronoi,
+    is_cornered,
+    min_enemy_area,
 )
 from agents.utils import (
     WorldTimeline,
@@ -94,13 +103,51 @@ def is_enemy_in_blast_line(
     return False
 
 
-def can_plant_safely(gs: Gamestate, player: Player) -> bool:
+def _local_blast_cells(gs: Gamestate, cx: int, cy: int, radius: int) -> set[tuple[int, int]]:
+    cells = {(cx, cy)}
+    for dx, dy in DIRS:
+        for dist in range(1, radius + 1):
+            fx, fy = cx + dx * dist, cy + dy * dist
+            if not (0 <= fx < gs.width and 0 <= fy < gs.height):
+                break
+            if gs.grid_walls[fy][fx] == Wall.CONCRETE:
+                break
+            cells.add((fx, fy))
+            if gs.grid_walls[fy][fx] == Wall.BOX:
+                break
+    return cells
+
+
+def can_plant_safely(
+    gs: Gamestate,
+    player: Player,
+    timeline: WorldTimeline | None = None,
+) -> bool:
     """Usa WorldTimeline + find_escape_path da develop para validar se plantar bomba não prende o agente."""
     if player.active_bombs >= player.bomb_capacity:
         return False
 
     cx, cy = player_cell(player)
     if any(int(b.pos.x) == cx and int(b.pos.y) == cy for b in gs.bombs):
+        return False
+
+    # Atalho exato quando não há bombas nem fogo no mapa: BFS leve até sair da cruz da bomba
+    if timeline is not None and timeline.horizon == 0:
+        blast = _local_blast_cells(gs, cx, cy, DEFAULT_BOMB_RADIUS)
+        max_steps = (DEFAULT_BOMB_FUSE - 1) // ticks_per_cell(player)
+        visited = {(cx, cy)}
+        queue = deque([(cx, cy, 0)])
+        while queue:
+            x, y, dist = queue.popleft()
+            if (x, y) not in blast:
+                return True
+            if dist >= max_steps:
+                continue
+            for dx, dy in DIRS:
+                nx, ny = x + dx, y + dy
+                if (nx, ny) not in visited and is_walkable(gs, nx, ny, player):
+                    visited.add((nx, ny))
+                    queue.append((nx, ny, dist + 1))
         return False
 
     sim_bomb = Bomb(
@@ -124,11 +171,31 @@ def get_safe_actions(
     me = get_player(gs, player_id)
     tl = timeline if timeline is not None else build_world_timeline(gs)
 
-    allowed = safe_move_actions(tl, me)
+    if tl.horizon == 0:
+        # Atalho exato: sem bombas nem fogo no mapa, todo vizinho caminhável é seguro
+        cx, cy = player_cell(me)
+        dir_actions = [
+            (Action.UP, 0, -1),
+            (Action.DOWN, 0, 1),
+            (Action.LEFT, -1, 0),
+            (Action.RIGHT, 1, 0),
+        ]
+        allowed: list[Action] = [
+            act
+            for act, dx, dy in dir_actions
+            if is_walkable(gs, cx + dx, cy + dy, me)
+        ]
+        allowed.append(Action.IDLE)
+    else:
+        allowed = safe_move_actions(tl, me)
 
-    plant_ok = can_bomb if can_bomb is not None else can_plant_safely(gs, me)
+    plant_ok = can_bomb if can_bomb is not None else can_plant_safely(gs, me, timeline=tl)
     if plant_ok:
         allowed.append(Action.BOMB)
+
+    # Evita ficar parado (IDLE) à toa quando fora de perigo e há outras opções
+    if not is_in_danger(me, tl) and len(allowed) > 1 and Action.IDLE in allowed:
+        allowed.remove(Action.IDLE)
 
     if not allowed:
         allowed.append(Action.IDLE)
@@ -141,8 +208,11 @@ def encode_state(
     player_id: int,
     timeline: WorldTimeline | None = None,
     can_bomb: bool | None = None,
+    voronoi: VoronoiResult | None = None,
+    include_voronoi: bool = True,
+    force_cornered_false: bool = False,
 ) -> tuple:
-    """Resume o Gamestate em uma tupla compacta usando WorldTimeline e pathfinding da develop."""
+    """Resume o Gamestate em uma tupla compacta usando WorldTimeline, pathfinding e (opcionalmente) Voronoi."""
     me = get_player(gs, player_id)
     cx, cy = player_cell(me)
     tl = timeline if timeline is not None else build_world_timeline(gs)
@@ -171,12 +241,29 @@ def encode_state(
     enemy_dir, _ = nearest_enemy_info(cx, cy, gs, player_id)
     enemy_in_blast = is_enemy_in_blast_line(gs, cx, cy, player_id)
 
-    # 4. Caixa adjacente e possibilidade de plantar bomba com rota de fuga
+    # 4. Caixa adjacente, bomba segura e (opcional) detecção de encurralamento (Voronoi)
     near_box = any(
         gs.grid_walls[ny][nx] == Wall.BOX
         for nx, ny in neighbors(gs, (cx, cy))
     )
-    plant_ok = can_bomb if can_bomb is not None else can_plant_safely(gs, me)
+    plant_ok = can_bomb if can_bomb is not None else can_plant_safely(gs, me, timeline=tl)
+
+    if not include_voronoi:
+        return (
+            can_step_safely,
+            in_danger,
+            escape_dir,
+            enemy_dir,
+            enemy_in_blast,
+            near_box,
+            plant_ok,
+        )
+
+    if force_cornered_false:
+        cornered = False
+    else:
+        v = voronoi if voronoi is not None else compute_voronoi(gs)
+        cornered = is_cornered(v, player_id)
 
     return (
         can_step_safely,
@@ -186,6 +273,7 @@ def encode_state(
         enemy_in_blast,
         near_box,
         plant_ok,
+        cornered,
     )
 
 
@@ -200,60 +288,84 @@ def compute_reward(
     gs: Gamestate,
     player_id: int,
     timeline: WorldTimeline | None = None,
+    timed_out: bool = False,
+    prev_my_area: int = 0,
+    prev_min_enemy_area: int = 0,
+    voronoi: VoronoiResult | None = None,
+    use_voronoi: bool = True,
 ) -> float:
-    """Calcula a recompensa da transição de um macro-passo usando WorldTimeline."""
+    """Calcula a recompensa da transição de um macro-passo usando WorldTimeline e (opcionalmente) Voronoi."""
     me = get_player(gs, player_id)
 
     if not me.alive:
         return -100.0
 
     if gs.game_over and gs.winner_id == player_id:
-        return 100.0
+        return 150.0
 
-    reward = -0.1  # Custo fixo por tempo
+    if timed_out:
+        return -40.0
 
-    # Evita ficar parado fora de perigo
+    reward = -0.3  # Custo fixo por tempo para gerar urgência
+
+    # Pune fortemente ficar parado fora de perigo
     if chosen_action == Action.IDLE and not prev_in_danger:
-        reward -= 0.6
+        reward -= 2.5
 
-    # Incentiva plantar bomba produtiva e desestimula spam sem alvo
+    # Incentiva plantar bomba produtiva e pune spam sem alvo
     if chosen_action == Action.BOMB:
         if prev_enemy_in_blast:
-            reward += 4.0
+            reward += 15.0
         elif prev_near_box:
-            reward += 2.0
+            reward += 6.0
         else:
-            reward -= 1.5
+            reward -= 4.0
 
     # Recompensa por quebrar caixas
     boxes_broken = prev_boxes - count_boxes(gs)
     if boxes_broken > 0:
-        reward += 12.0 * boxes_broken
+        reward += 15.0 * boxes_broken
 
     # Recompensa por eliminar inimigos
     enemies_killed = prev_enemies - len(get_enemies(gs, player_id))
     if enemies_killed > 0:
-        reward += 50.0 * enemies_killed
+        reward += 60.0 * enemies_killed
 
-    # Segurança usando WorldTimeline
+    # Segurança usando WorldTimeline (peso reduzido pois safe_move_actions já protege)
     tl = timeline if timeline is not None else build_world_timeline(gs)
     now_in_danger = is_in_danger(me, tl)
 
     if prev_in_danger and not now_in_danger:
-        reward += 6.0
+        reward += 1.5
     elif now_in_danger and not prev_in_danger and chosen_action != Action.BOMB:
         reward -= 3.0
     elif now_in_danger:
         reward -= 0.5
 
-    # Reward shaping: incentiva aproximação de inimigos quando fora de perigo
+    # Território Voronoi (quando ativado): evita ser encurralado e premia encurralar oponentes
+    if use_voronoi:
+        v = voronoi if voronoi is not None else compute_voronoi(gs)
+        now_my_area = v.areas.get(player_id, 0)
+        now_min_enemy = min_enemy_area(v, player_id)
+
+        if prev_my_area > 0:
+            if prev_my_area <= CORNERED_THRESHOLD and now_my_area > CORNERED_THRESHOLD:
+                reward += 4.0  # Escapou de um encurralamento
+            elif now_my_area <= CORNERED_THRESHOLD - 1 and not now_in_danger:
+                reward -= 2.0  # Ficou/entrou encurralado
+
+        if prev_min_enemy_area > 0 and now_min_enemy > 0:
+            if now_min_enemy <= 3 and now_min_enemy < prev_min_enemy_area:
+                reward += 8.0  # Encurralou um inimigo
+
+    # Reward shaping: perseguição agressiva de inimigos quando fora de perigo
     if not prev_in_danger and not now_in_danger and prev_enemy_dist > 0:
         cx, cy = player_cell(me)
         _, now_enemy_dist = nearest_enemy_info(cx, cy, gs, player_id)
         if now_enemy_dist > 0:
             if now_enemy_dist < prev_enemy_dist:
-                reward += 0.6
+                reward += 1.5
             elif now_enemy_dist > prev_enemy_dist:
-                reward -= 0.8
+                reward -= 1.8
 
     return reward

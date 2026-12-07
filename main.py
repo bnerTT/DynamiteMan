@@ -202,7 +202,7 @@ def gen_players(width: int = 9, height: int = 9) -> list[Player]:
         (1, Position(0, 0), Direction.RIGHT, Human()),
         (2, Position(width - 1, 0), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
         (3, Position(0, height - 1), Direction.RIGHT, DeterministicAgent(config=DETERMINISTIC_CONFIG)),
-        (4, Position(width - 1, height - 1), Direction.LEFT, IdleController()),
+        (4, Position(width - 1, height - 1), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
     ]
 
     buffs_by_player = GAME_CONFIG.get("player_starting_buffs", {})
