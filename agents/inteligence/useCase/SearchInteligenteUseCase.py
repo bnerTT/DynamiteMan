@@ -2,17 +2,13 @@ from threading import Thread
 
 from agents.inteligence.ports.portsIn.searchInteligence import SearchInteligence
 from agents.inteligence.model.Tesouro import Tesouro
-from core.vos.walls import Wall
+from core.vos.walls import POWERUPS, Wall
 from core.vos.position import Position
 
 
 class SearchInteligenteUseCase(SearchInteligence):
 
-    POWERUPS = {
-        Wall.POWERUP_HIP_O1,
-        Wall.POWERUP_HIP_O2,
-        Wall.POWERUP_HIP_O3
-    }
+    POWERUPS = POWERUPS
 
     def coleta(
         self,

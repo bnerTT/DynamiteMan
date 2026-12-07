@@ -312,9 +312,9 @@ class TestDeterministicAgentFSM(unittest.TestCase):
         p1.controller = agent
         # Power-up acessível em (2, 0); power-up isolado por concreto em (0, 2)
         grid = [
-            [Wall.EMPTY, Wall.EMPTY, Wall.POWERUP_HIP_O1, Wall.EMPTY],
+            [Wall.EMPTY, Wall.EMPTY, Wall.POWERUP_SPEED_UP, Wall.EMPTY],
             [Wall.CONCRETE, Wall.CONCRETE, Wall.EMPTY, Wall.EMPTY],
-            [Wall.POWERUP_HIP_O2, Wall.CONCRETE, Wall.EMPTY, Wall.EMPTY],
+            [Wall.POWERUP_BOMB_UP, Wall.CONCRETE, Wall.EMPTY, Wall.EMPTY],
         ]
         gs = Gamestate(
             width=4,
@@ -330,10 +330,43 @@ class TestDeterministicAgentFSM(unittest.TestCase):
             if agent.mode == AgentMode.COLLECT:
                 saw_collect = True
 
+        from core.commands.gamerules import SPEED_TIERS
+
         self.assertTrue(saw_collect)
-        # Coletou o acessível em (2, 0) e não travou tentando pegar o isolado em (0, 2)
+        # Coletou o acessível em (2, 0), ganhou velocidade e não travou no isolado em (0, 2)
         self.assertEqual(gs.grid_walls[0][2], Wall.EMPTY)
-        self.assertEqual(gs.grid_walls[2][0], Wall.POWERUP_HIP_O2)
+        self.assertEqual(p1.speed_powerups, 1)
+        self.assertEqual(p1.speed, SPEED_TIERS[1])
+        self.assertEqual(gs.grid_walls[2][0], Wall.POWERUP_BOMB_UP)
+
+    def test_fsm_escapes_incoming_sudden_death_block(self) -> None:
+        from core.vos.gamestate import SuddenDeathConfig
+
+        agent = DeterministicAgent()
+        p1 = make_player(1, 0.0, 0.0)
+        p1.controller = agent
+        sd = SuddenDeathConfig(
+            enabled=True,
+            start_tick=25,
+            max_ticks=500,
+            cell_interval_ticks=15,
+            ring_pause_ticks=60,
+        )
+        gs = Gamestate(
+            width=3,
+            height=3,
+            grid_walls=[[Wall.EMPTY] * 3 for _ in range(3)],
+            flames_grid=[[-1] * 3 for _ in range(3)],
+            players=[p1],
+            sudden_death=sd,
+        )
+        # Simula 35 ticks: bloco cai em (0, 0) no tick 25, agente deve ter saído para o centro vivo
+        for _ in range(35):
+            update_gamestate(gs)
+
+        self.assertEqual(gs.grid_walls[0][0], Wall.CONCRETE)
+        self.assertTrue(p1.alive)
+        self.assertNotEqual(p1.pos.grid(), (0, 0))
 
 
 if __name__ == "__main__":

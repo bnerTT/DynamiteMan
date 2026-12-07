@@ -1,7 +1,9 @@
 # def clone() -> GameState
 # def reset_tick_cache()
 import math
+import random
 
+from core.commands.mapgen import build_sudden_death_spiral
 from core.commands.physhics import intersects, is_inside_map
 from core.entities.bomb import Bomb
 from core.entities.player import Player
@@ -9,7 +11,7 @@ from core.vos.action import Action
 from core.vos.direction import Direction
 from core.vos.gamestate import Gamestate
 from core.vos.position import Position
-from core.vos.walls import POWERUPS, Wall
+from core.vos.walls import POWERUP_LIST, POWERUPS, Wall
 
 MOVE_DELTAS = {
     Action.UP: (0, -1, Direction.DOWN),
@@ -21,6 +23,42 @@ MOVE_DELTAS = {
 STEP_SIZE = 0.1
 CORNER_TOLERANCE = 0.45
 FIRE_DURATION_TICKS = 20  # Casa com os 10 sprites de explosão do Graphic
+
+# Progressão de velocidade definida diretamente em ticks por célula:
+# +0: 13t (0.77x), +1: 11t (0.91x), +2: 10t (1.00x), +3: 8t (1.25x),
+# +4: 7t (1.43x),  +5: 6t (1.67x),  +6 (teto): 5t (2.00x)
+SPEED_TICKS_TIERS: tuple[int, ...] = (13, 11, 10, 8, 7, 6, 5)
+SPEED_TIERS: tuple[float, ...] = tuple(
+    1.0 / (STEP_SIZE * t) for t in SPEED_TICKS_TIERS
+)
+BASE_SPEED: float = SPEED_TIERS[0]
+
+
+def apply_powerup(player: Player, powerup: Wall) -> None:
+    """Aplica o efeito real do power-up coletado ao jogador."""
+    if powerup == Wall.POWERUP_BOMB_UP:
+        player.bomb_capacity += 1
+    elif powerup == Wall.POWERUP_FIRE_UP:
+        player.blast_radius += 1
+    elif powerup == Wall.POWERUP_SPEED_UP:
+        player.speed_powerups += 1
+        tier_idx = min(player.speed_powerups, len(SPEED_TIERS) - 1)
+        player.speed = SPEED_TIERS[tier_idx]
+
+
+def apply_starting_buffs(
+    player: Player,
+    extra_bombs: int = 0,
+    extra_fire: int = 0,
+    extra_speed: int = 0,
+) -> None:
+    """Aplica power-ups iniciais em um jogador/bot (útil para treino em desvantagem)."""
+    for _ in range(max(0, extra_bombs)):
+        apply_powerup(player, Wall.POWERUP_BOMB_UP)
+    for _ in range(max(0, extra_fire)):
+        apply_powerup(player, Wall.POWERUP_FIRE_UP)
+    for _ in range(max(0, extra_speed)):
+        apply_powerup(player, Wall.POWERUP_SPEED_UP)
 
 
 def is_flame(gs: Gamestate, x: int, y: int) -> bool:
@@ -38,7 +76,7 @@ def process_fires(gs: Gamestate) -> None:
 
 
 # Gera a explosão em cruz, destrói caixas e devolve capacidade ao dono
-def explode_bomb(gs: Gamestate, bomb: Bomb) -> None:
+def explode_bomb(gs: Gamestate, bomb: Bomb, allow_powerup_drops: bool = True) -> None:
 
     # Devolve 1 bomba para o jogador dono poder plantar de novo
     for p in gs.players:
@@ -66,14 +104,21 @@ def explode_bomb(gs: Gamestate, bomb: Bomb) -> None:
                 if int(other.pos.x) == fx and int(other.pos.y) == fy:
                     other.fuse_ticks = 0
 
-            # Caixa é destruída e segura o resto da chama naquela direção
+            # Caixa é destruída (com chance parametrizável de dropar power-up) e segura a chama
             if gs.grid_walls[fy][fx] == Wall.BOX:
-                gs.grid_walls[fy][fx] = Wall.EMPTY
+                if (
+                    allow_powerup_drops
+                    and gs.powerup_drop_rate > 0.0
+                    and random.random() < gs.powerup_drop_rate
+                ):
+                    gs.grid_walls[fy][fx] = random.choice(POWERUP_LIST)
+                else:
+                    gs.grid_walls[fy][fx] = Wall.EMPTY
                 break
 
 
 # Reduz os ticks das bombas e explode as que chegaram a 0
-def process_bombs(gs: Gamestate) -> None:
+def process_bombs(gs: Gamestate, allow_powerup_drops: bool = True) -> None:
 
     for b in gs.bombs:
         b.fuse_ticks -= 1
@@ -85,7 +130,83 @@ def process_bombs(gs: Gamestate) -> None:
             break
         for b in exploding:
             gs.bombs.remove(b)
-            explode_bomb(gs, b)
+            explode_bomb(gs, b, allow_powerup_drops=allow_powerup_drops)
+
+
+def process_sudden_death(gs: Gamestate) -> bool:
+    """Processa o fechamento em espiral do Sudden Death e o tempo máximo da partida.
+
+    Retorna True se algum jogador foi esmagado neste tick.
+    """
+    cfg = gs.sudden_death
+    if not cfg.enabled:
+        return False
+
+    if cfg.max_ticks > 0 and gs.current_tick >= cfg.max_ticks:
+        alive_ids = [p.id for p in gs.players if p.alive]
+        gs.game_over = True
+        gs.winner_id = alive_ids[0] if len(alive_ids) == 1 else None
+        return False
+
+    if gs.current_tick < cfg.start_tick:
+        return False
+
+    spiral = build_sudden_death_spiral(gs.width, gs.height)
+    if gs.sudden_death_index >= len(spiral):
+        return False
+
+    if gs.sudden_death_next_tick is None:
+        gs.sudden_death_next_tick = cfg.start_tick
+
+    someone_crushed = False
+
+    while (
+        gs.sudden_death_index < len(spiral)
+        and gs.sudden_death_next_tick is not None
+        and gs.current_tick >= gs.sudden_death_next_tick
+    ):
+        sx, sy, ring = spiral[gs.sudden_death_index]
+        gs.grid_walls[sy][sx] = Wall.CONCRETE
+        gs.flames_grid[sy][sx] = -1
+
+        # Remove bombas esmagadas pelo bloco e devolve capacidade ao dono
+        remaining_bombs: list[Bomb] = []
+        for b in gs.bombs:
+            if int(b.pos.x) == sx and int(b.pos.y) == sy:
+                for p in gs.players:
+                    if p.id == b.owner_id:
+                        p.active_bombs = max(0, p.active_bombs - 1)
+                        break
+            else:
+                remaining_bombs.append(b)
+        gs.bombs = remaining_bombs
+
+        # Esmaga jogadores que estiverem na célula
+        for p in gs.players:
+            if not p.alive:
+                continue
+            px, py = p.pos.grid()
+            if px == sx and py == sy:
+                p.alive = False
+                someone_crushed = True
+
+        gs.sudden_death_ring = ring
+        gs.sudden_death_index += 1
+
+        if gs.sudden_death_index < len(spiral):
+            _, _, next_ring = spiral[gs.sudden_death_index]
+            if next_ring > ring:
+                # Pausa entre um anel/frame completo e o próximo anel interno
+                delay = max(1, cfg.ring_pause_ticks)
+            else:
+                # Velocidade dentro do anel (acelera progressivamente por anel)
+                scaled = int(round(cfg.cell_interval_ticks * (cfg.speedup_factor ** ring)))
+                delay = max(cfg.min_cell_interval_ticks, scaled)
+            gs.sudden_death_next_tick += delay
+        else:
+            gs.sudden_death_next_tick = None
+
+    return someone_crushed
 
 
 def is_walkable(gs: Gamestate, x: int, y: int, player: Player | None = None) -> bool:
@@ -107,16 +228,22 @@ def is_walkable(gs: Gamestate, x: int, y: int, player: Player | None = None) -> 
         # Ja estava pisando nessa bomba (Nao saiu do quadrado da bomba)? Se sim, pode andar.
         return intersects(player.pos, newPos)
 
-    # Se tem outros jogadores
-    for other in gs.players:
-        if not other.alive:
-            continue
-        if other.id == player.id:
-            continue
-        if intersects(other.pos, newPos):
-            return False
-
+    # Jogadores podem se atravessar livremente (não bloqueiam uns aos outros)
     return True
+
+
+def _advance_axis(coord: float, delta: int, step: float, max_coord: int) -> float:
+    """Avança `coord` em `delta * step` fazendo snap exato ao atingir/cruzar o centro de um tile."""
+    raw = round(coord + delta * step, 6)
+    if delta > 0:
+        next_center = float(math.floor(coord + 1e-6) + 1)
+        if coord < next_center <= raw + 1e-3:
+            raw = next_center
+    else:
+        next_center = float(math.ceil(coord - 1e-6) - 1)
+        if raw - 1e-3 <= next_center < coord:
+            raw = next_center
+    return max(0.0, min(float(max_coord), raw))
 
 
 # Verifica se é possível fazer aquela movimentação
@@ -126,7 +253,7 @@ def try_move(gs: Gamestate, player: Player, dx: int, dy: int) -> bool:
     x, y = player.pos.x, player.pos.y
 
     if dx != 0:
-        new_x = max(0.0, min(float(gs.width - 1), round(x + dx * step, 3)))
+        new_x = _advance_axis(x, dx, step, gs.width - 1)
         check_x = math.ceil(new_x) if dx > 0 else math.floor(new_x)
         top_y, bottom_y = math.floor(y), math.ceil(y)
 
@@ -144,12 +271,12 @@ def try_move(gs: Gamestate, player: Player, dx: int, dy: int) -> bool:
             if abs(y - nearest_y) <= step:
                 player.pos = Position(new_x, float(nearest_y))
             else:
-                slide_y = round(y + (step if nearest_y > y else -step), 3)
+                slide_y = round(y + (step if nearest_y > y else -step), 4)
                 player.pos = Position(x, slide_y)
             return True
 
     elif dy != 0:
-        new_y = max(0.0, min(float(gs.height - 1), round(y + dy * step, 3)))
+        new_y = _advance_axis(y, dy, step, gs.height - 1)
         check_y = math.ceil(new_y) if dy > 0 else math.floor(new_y)
         left_x, right_x = math.floor(x), math.ceil(x)
 
@@ -190,7 +317,7 @@ def plant_bomb(gs: Gamestate, player: Player) -> None:
             owner_id=player.id,
             pos=Position(bx, by),
             fuse_ticks=120,
-            blast_radius=2,
+            blast_radius=player.blast_radius,
         )
     )
     player.active_bombs += 1
@@ -201,8 +328,10 @@ def apply_tick(gs: Gamestate, actions_by_player: dict[int, list[Action]]) -> Non
 
     process_fires(gs)
     process_bombs(gs)
+    someone_died = process_sudden_death(gs)
 
-    someone_died = False
+    if gs.game_over:
+        return
 
     for player in gs.players:
         if not player.alive:
@@ -234,7 +363,7 @@ def apply_tick(gs: Gamestate, actions_by_player: dict[int, list[Action]]) -> Non
             and abs(player.pos.y - py) <= 0.01
             and gs.grid_walls[py][px] in POWERUPS
         ):
-            # Coleta hipotética ao chegar ao centro da célula.
+            apply_powerup(player, gs.grid_walls[py][px])
             gs.grid_walls[py][px] = Wall.EMPTY
 
     if someone_died:
@@ -265,6 +394,8 @@ def clone(gs: Gamestate) -> Gamestate:
         cpy.speed = p.speed
         cpy.bomb_capacity = p.bomb_capacity
         cpy.active_bombs = p.active_bombs
+        cpy.blast_radius = p.blast_radius
+        cpy.speed_powerups = p.speed_powerups
         cpy.controller = p.controller
         cloned_players.append(cpy)
 
@@ -289,4 +420,9 @@ def clone(gs: Gamestate) -> Gamestate:
         players=cloned_players,
         game_over=gs.game_over,
         winner_id=gs.winner_id,
+        powerup_drop_rate=gs.powerup_drop_rate,
+        sudden_death=gs.sudden_death,
+        sudden_death_index=gs.sudden_death_index,
+        sudden_death_next_tick=gs.sudden_death_next_tick,
+        sudden_death_ring=gs.sudden_death_ring,
     )

@@ -278,7 +278,7 @@ def can_safely_plant_bomb(
     start_tick: int = 0,
     bomb_action_ticks: int = 1,
     fuse_ticks: int = 120,
-    blast_radius: int = 2,
+    blast_radius: int | None = None,
 ) -> bool:
     """True se `player` pode plantar uma bomba agora e ainda possui rota de fuga."""
     if not player.alive or player.active_bombs >= player.bomb_capacity:
@@ -288,12 +288,13 @@ def can_safely_plant_bomb(
     if any(int(b.pos.x) == bx and int(b.pos.y) == by for b in gs.bombs):
         return False
 
+    radius = blast_radius if blast_radius is not None else player.blast_radius
     hypothetical = Bomb(
         id=-1,
         owner_id=player.id,
         pos=Position(bx, by),
         fuse_ticks=fuse_ticks,
-        blast_radius=blast_radius,
+        blast_radius=radius,
     )
     timeline = build_world_timeline(gs, extra_bombs=[hypothetical])
 

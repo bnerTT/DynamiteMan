@@ -7,8 +7,10 @@ class Player:
     id: int
     pos: Position
     facing: Direction
-    alive: bool
-    speed: int
-    bomb_capacity: int
-    active_bombs: int
+    alive: bool = True
+    speed: float = 0.7692
+    bomb_capacity: int = 1
+    active_bombs: int = 0
+    blast_radius: int = 2
+    speed_powerups: int = 0
     controller: Controller

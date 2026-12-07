@@ -91,7 +91,7 @@ class TestVoronoi(unittest.TestCase):
         gs = Gamestate(
             width=5,
             height=1,
-            grid_walls=[[Wall.EMPTY, Wall.POWERUP_HIP_O1, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY]],
+            grid_walls=[[Wall.EMPTY, Wall.POWERUP_BOMB_UP, Wall.EMPTY, Wall.EMPTY, Wall.EMPTY]],
             flames_grid=[[-1] * 5],
             players=[p1, p2],
         )

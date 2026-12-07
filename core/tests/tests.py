@@ -152,9 +152,9 @@ class TestDynamiteManEngine(unittest.TestCase):
         self.assertLess(self.gs.players[0].pos.y, 0.3)
 
     def test_colisao_entre_jogadores(self) -> None:
-        """Jogador vivo bloqueia outro jogador; se morrer, deixa passar."""
+        """Jogadores podem se atravessar livremente (vivos ou mortos)."""
         self.gs.players[1].pos = Position(1.0, 0.0)
-        self.assertFalse(is_walkable(self.gs, 1, 0, self.gs.players[0]))
+        self.assertTrue(is_walkable(self.gs, 1, 0, self.gs.players[0]))
 
         self.gs.players[1].alive = False
         self.assertTrue(is_walkable(self.gs, 1, 0, self.gs.players[0]))
@@ -200,6 +200,104 @@ class TestDynamiteManEngine(unittest.TestCase):
         self.assertFalse(self.gs.players[1].alive)
         self.assertTrue(self.gs.game_over)
         self.assertEqual(self.gs.winner_id, 1)
+
+
+class TestNewGameMechanics(unittest.TestCase):
+    def test_powerup_effects_and_starting_buffs(self) -> None:
+        from agents.utils import ticks_per_cell
+        from core.commands.gamerules import (
+            SPEED_TICKS_TIERS,
+            SPEED_TIERS,
+            apply_powerup,
+            apply_starting_buffs,
+        )
+
+        p = make_player(1, 0.0, 0.0)
+        apply_powerup(p, Wall.POWERUP_BOMB_UP)
+        apply_powerup(p, Wall.POWERUP_FIRE_UP)
+        apply_powerup(p, Wall.POWERUP_SPEED_UP)
+        self.assertEqual(p.bomb_capacity, 2)
+        self.assertEqual(p.blast_radius, 3)
+        self.assertEqual(p.speed_powerups, 1)
+        self.assertEqual(p.speed, SPEED_TIERS[1])
+        self.assertEqual(ticks_per_cell(p), SPEED_TICKS_TIERS[1])
+
+        p2 = make_player(2, 0.0, 0.0)
+        apply_starting_buffs(p2, extra_bombs=2, extra_fire=1, extra_speed=6)
+        self.assertEqual(p2.bomb_capacity, 3)
+        self.assertEqual(p2.blast_radius, 3)
+        self.assertEqual(p2.speed_powerups, 6)
+        self.assertEqual(p2.speed, 2.0)
+        self.assertEqual(ticks_per_cell(p2), 5)
+
+        # Garante que todos os níveis de velocidade pousam exatamente em x=1.0 no tick esperado
+        for tier_speed, expected_ticks in zip(SPEED_TIERS, SPEED_TICKS_TIERS):
+            runner = make_player(1, 0.0, 0.0)
+            runner.speed = tier_speed
+            gs_run = Gamestate(
+                width=3,
+                height=1,
+                grid_walls=[[Wall.EMPTY, Wall.EMPTY, Wall.EMPTY]],
+                flames_grid=[[-1, -1, -1]],
+                players=[runner],
+            )
+            for _ in range(expected_ticks):
+                apply_tick(gs_run, {1: [Action.RIGHT]})
+            self.assertEqual(runner.pos.x, 1.0)
+
+    def test_box_destruction_drops_powerup_according_to_rate(self) -> None:
+        from core.vos.walls import POWERUPS
+
+        p1 = make_player(1, 0.0, 0.0)
+        gs = Gamestate(
+            width=3,
+            height=1,
+            grid_walls=[[Wall.EMPTY, Wall.EMPTY, Wall.BOX]],
+            flames_grid=[[-1, -1, -1]],
+            players=[p1],
+            powerup_drop_rate=1.0,
+        )
+        b = Bomb(id=1, owner_id=1, pos=Position(1, 0), fuse_ticks=1, blast_radius=2)
+        gs.bombs = [b]
+        process_bombs(gs)
+        self.assertIn(gs.grid_walls[0][2], POWERUPS)
+
+    def test_random_map_preserves_corner_spawns_and_pillars(self) -> None:
+        from core.commands.mapgen import corner_spawn_safe_cells, generate_random_map
+
+        grid = generate_random_map(width=9, height=9, box_density=1.0, seed=123)
+        for x, y in corner_spawn_safe_cells(9, 9):
+            self.assertEqual(grid[y][x], Wall.EMPTY)
+        self.assertEqual(grid[1][1], Wall.CONCRETE)
+        self.assertEqual(grid[7][7], Wall.CONCRETE)
+
+    def test_sudden_death_spiral_crushes_player_and_respects_ring_pause(self) -> None:
+        from core.vos.gamestate import SuddenDeathConfig
+
+        p1 = make_player(1, 0.0, 0.0)
+        p2 = make_player(2, 1.0, 1.0)
+        sd = SuddenDeathConfig(
+            enabled=True,
+            start_tick=1,
+            max_ticks=500,
+            cell_interval_ticks=2,
+            ring_pause_ticks=10,
+            speedup_factor=1.0,
+        )
+        gs = Gamestate(
+            width=3,
+            height=3,
+            grid_walls=[[Wall.EMPTY] * 3 for _ in range(3)],
+            flames_grid=[[-1] * 3 for _ in range(3)],
+            players=[p1, p2],
+            sudden_death=sd,
+        )
+        # Tick 1: cai bloco em (0, 0) e esmaga p1 -> p2 vence
+        apply_tick(gs, {})
+        self.assertEqual(gs.grid_walls[0][0], Wall.CONCRETE)
+        self.assertFalse(p1.alive)
+        self.assertTrue(gs.game_over)
+        self.assertEqual(gs.winner_id, 2)
 
 
 if __name__ == "__main__":
