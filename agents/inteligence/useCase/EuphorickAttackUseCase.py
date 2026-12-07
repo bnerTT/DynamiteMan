@@ -8,6 +8,8 @@ from agents.pathfinding import (
 )
 
 from agents.utils import (
+    Cell,
+    WorldTimeline,
     build_world_timeline,
     get_player,
     neighbors,
@@ -33,7 +35,9 @@ class EuphoricAttackUseCase:
     def decidir(
         self,
         state: Gamestate,
-        player_id: int
+        player_id: int,
+        timeline: WorldTimeline | None = None,
+        caminho: list[Cell] | None = None,
     ) -> Action:
 
         jogador = get_player(state, player_id)
@@ -43,7 +47,7 @@ class EuphoricAttackUseCase:
 
         origem = player_cell(jogador)
 
-        timeline = build_world_timeline(state)
+        timeline = timeline if timeline is not None else build_world_timeline(state)
 
         # Prioridade 1: evitar explosões
 
@@ -57,46 +61,46 @@ class EuphoricAttackUseCase:
 
             return self.primeiraAcao(fuga)
 
-        # Prioridade 2: encontrar o adversário mais próximo
+        # A FSM pode fornecer o caminho que já calculou na seleção do modo.
+        if caminho is None:
+            caminho = self.planejarAproximacao(state, player_id, timeline)
 
+        if caminho is None:
+            return Action.IDLE
+
+        if len(caminho) == 1:
+            if self.podePlantarComSeguranca(state, player_id):
+                return Action.BOMB
+            return Action.IDLE
+
+        return self.primeiraAcao(caminho)
+
+    def planejarAproximacao(
+        self,
+        state: Gamestate,
+        player_id: int,
+        timeline: WorldTimeline,
+    ) -> list[Cell] | None:
+        """Retorna o menor caminho temporal até uma célula vizinha de um adversário."""
+        jogador = get_player(state, player_id)
+        origem = player_cell(jogador)
         cenario = self.percepcao.mapear(state)
-
         melhorCaminho = None
 
         for adversarioId, posicao in cenario.posicoesPersonagens.items():
-
             if adversarioId == player_id:
                 continue
 
             for destino in neighbors(state, posicao.grid()):
-
                 caminho = temporal_astar(
-                    timeline,
-                    jogador,
-                    origem,
-                    destino,
-                    require_safe_goal=True
+                    timeline, jogador, origem, destino, require_safe_goal=True
                 )
-
                 if caminho is not None and (
-                    melhorCaminho is None
-                    or len(caminho) < len(melhorCaminho)
+                    melhorCaminho is None or len(caminho) < len(melhorCaminho)
                 ):
                     melhorCaminho = caminho
 
-        if melhorCaminho is None:
-            return Action.IDLE
-
-        # Prioridade 3: colocar bomba pela proximidade
-
-        if len(melhorCaminho) == 1:
-
-            if self.podePlantarComSeguranca(state, player_id):
-                return Action.BOMB
-
-            return Action.IDLE
-
-        return self.primeiraAcao(melhorCaminho)
+        return melhorCaminho
 
     def podePlantarComSeguranca(
         self,

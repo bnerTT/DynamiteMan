@@ -3,6 +3,7 @@ from enum import Enum, auto
 from typing import Any
 
 from agents.deterministic.modes import (
+    attack_action,
     break_boxes_action,
     collect_action,
     pick_best_box_target,
@@ -21,6 +22,7 @@ from agents.inteligence.ports.portsIn.searchInteligence import SearchInteligence
 from agents.inteligence.useCase.SearchInteligenteUseCase import (
     SearchInteligenteUseCase,
 )
+from agents.inteligence.useCase.EuphorickAttackUseCase import EuphoricAttackUseCase
 from agents.pathfinding import safe_move_actions
 from agents.utils import (
     Cell,
@@ -41,7 +43,7 @@ class AgentMode(Enum):
     SURVIVE = auto()
     BREAK_BOXES = auto()
     COLLECT = auto()
-    ATTACK = auto()   # Reservado para implementação futura
+    ATTACK = auto()
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,7 @@ class FSMConfig:
     min_safe_moves: int = 2         # Menos que N saídas seguras aciona SURVIVE
     blast_radius: int = 2           # Raio da bomba considerado no planejamento
     enable_collect: bool = True     # Ativa busca de power-ups via SearchInteligenteUseCase
-    enable_attack: bool = False     # Reservado para o modo ATTACK
+    enable_attack: bool = False     # Prioriza ataque e desativa recuo por proximidade
 
 
 class DeterministicAgent(Controller):
@@ -74,6 +76,7 @@ class DeterministicAgent(Controller):
         self,
         config: dict[str, Any] | None = None,
         search_use_case: SearchInteligence | None = None,
+        attack_use_case: EuphoricAttackUseCase | None = None,
     ) -> None:
         self.fsm: FSMConfig = FSMConfig()
         self.survive_weights: SurviveWeights = SurviveWeights()
@@ -83,6 +86,11 @@ class DeterministicAgent(Controller):
         self.search_use_case: SearchInteligence = (
             search_use_case if search_use_case is not None else SearchInteligenteUseCase()
         )
+
+        self.attack_use_case = (
+            attack_use_case if attack_use_case is not None else EuphoricAttackUseCase()
+        )
+        self._attack_path: list[Cell] | None = None
 
         self.mode: AgentMode = AgentMode.BREAK_BOXES
         self.current_target: Cell | None = None
@@ -125,6 +133,8 @@ class DeterministicAgent(Controller):
         enemies = get_enemies(gs, player_id)
         origin = player_cell(player)
 
+        self._attack_path = None
+
         # 1. Override de emergência: célula atual em perigo -> escapa já
         if is_in_danger(player, timeline):
             return AgentMode.SURVIVE, None
@@ -142,7 +152,11 @@ class DeterministicAgent(Controller):
             return AgentMode.SURVIVE, target
 
         # 3. Modo covarde: inimigo muito perto -> afasta-se
-        if enemies and nearest_enemy_distance(origin, enemies) <= self.fsm.coward_enemy_distance:
+        if (
+            not self.fsm.enable_attack
+            and enemies
+            and nearest_enemy_distance(origin, enemies) <= self.fsm.coward_enemy_distance
+        ):
             target = pick_best_survive_cell(
                 gs,
                 timeline,
@@ -153,7 +167,14 @@ class DeterministicAgent(Controller):
             )
             return AgentMode.SURVIVE, target
 
-        # 4. COLLECT: power-up alcançável e seguro encontrado via SearchInteligenteUseCase
+        # 4. ATTACK: no perfil eufórico, atacar tem prioridade sobre coleta e caixas.
+        if self.fsm.enable_attack and enemies and player.active_bombs < player.bomb_capacity:
+            path = self.attack_use_case.planejarAproximacao(gs, player_id, timeline)
+            if path is not None:
+                self._attack_path = path
+                return AgentMode.ATTACK, path[-1]
+
+        # 5. COLLECT: power-up alcançável e seguro encontrado via SearchInteligenteUseCase
         if self.fsm.enable_collect:
             collect_target = pick_best_collect_target(
                 gs,
@@ -167,7 +188,7 @@ class DeterministicAgent(Controller):
             if collect_target is not None:
                 return AgentMode.COLLECT, collect_target
 
-        # 5. Sem bombas disponíveis -> joga defensivo enquanto espera a bomba explodir
+        # 6. Sem bombas disponíveis -> joga defensivo enquanto espera a bomba explodir
         if player.active_bombs >= player.bomb_capacity:
             target = pick_best_survive_cell(
                 gs,
@@ -178,8 +199,6 @@ class DeterministicAgent(Controller):
                 current_target=self.current_target if self.mode == AgentMode.SURVIVE else None,
             )
             return AgentMode.SURVIVE, target
-
-        # (Futuro) 6. ATTACK (quando self.fsm.enable_attack for True)
 
         # 7. Modo produtivo padrão: quebrar caixas alcançáveis
         box_target = pick_best_box_target(
@@ -220,7 +239,16 @@ class DeterministicAgent(Controller):
         self.mode = next_mode
         self.current_target = next_target
 
-        if self.mode == AgentMode.COLLECT:
+        if self.mode == AgentMode.ATTACK:
+            assert self._attack_path is not None
+            actions = attack_action(
+                gs=state,
+                player=player,
+                timeline=timeline,
+                attack_use_case=self.attack_use_case,
+                path=self._attack_path,
+            )
+        elif self.mode == AgentMode.COLLECT:
             actions = collect_action(
                 gs=state,
                 player=player,

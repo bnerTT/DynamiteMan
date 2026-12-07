@@ -10,6 +10,7 @@ from agents.deterministic.scoring import (
     score_collect_cell,
     score_survive_cell,
 )
+from agents.inteligence.useCase.EuphorickAttackUseCase import EuphoricAttackUseCase
 from agents.inteligence.ports.portsIn.searchInteligence import SearchInteligence
 from agents.inteligence.useCase.SearchInteligenteUseCase import (
     SearchInteligenteUseCase,
@@ -353,3 +354,14 @@ def collect_action(
         return [action]
 
     return _safe_fallback_action(tl, player)
+
+
+def attack_action(
+    gs: Gamestate,
+    player: Player,
+    timeline: WorldTimeline,
+    attack_use_case: EuphoricAttackUseCase,
+    path: list[Cell],
+) -> list[Action]:
+    """Modo ATTACK: delega a decisão à estratégia eufórica existente."""
+    return [attack_use_case.decidir(gs, player.id, timeline=timeline, caminho=path)]

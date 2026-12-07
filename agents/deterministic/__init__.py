@@ -4,6 +4,7 @@ from agents.deterministic.agent import (
     FSMConfig,
 )
 from agents.deterministic.modes import (
+    attack_action,
     break_boxes_action,
     collect_action,
     pick_best_box_target,
@@ -36,6 +37,7 @@ __all__ = [
     "FSMConfig",
     "PathPenaltyWeights",
     "SurviveWeights",
+    "attack_action",
     "break_boxes_action",
     "collect_action",
     "count_boxes_hit_by_bomb",

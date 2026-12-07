@@ -15,8 +15,6 @@ from core.commands.gamerules import update_gamestate
 from agents.deterministic import DeterministicAgent
 from agents.qlearning.qlearning import QLearningAgent
 
-from agents.inteligence.controller.EuphorickAttackController import EuphoricAttackController
-
 # Mapa simples de configuração do agente determinístico (edite livremente!)
 DETERMINISTIC_CONFIG: dict = {
     "fsm": {
@@ -24,6 +22,7 @@ DETERMINISTIC_CONFIG: dict = {
         "min_safe_moves": 2,
         "blast_radius": 2,
         "enable_collect": True,
+        "enable_attack": False,
     },
     "survive": {
         "max_distance": 4,
@@ -62,13 +61,21 @@ DETERMINISTIC_CONFIG: dict = {
     },
 }
 
-# Perfis prontos para alternar em runtime durante a apresentação (teclas 1, 2, 3)
+EUPHORIC_CONFIG: dict = {
+    "fsm": {
+        "enable_attack": True,
+        "enable_collect": False,
+        "min_safe_moves": 2,
+    },
+}
+
+# Perfis prontos para alternar em runtime durante a apresentação (teclas 1, 2, 3, 4)
 DETERMINISTIC_PRESETS: dict[int, tuple[str, dict]] = {
     pygame.K_1: ("Equilibrado", DETERMINISTIC_CONFIG),
     pygame.K_2: (
         "Ultra Covarde",
         {
-            "fsm": {"coward_enemy_distance": 4, "min_safe_moves": 2},
+            "fsm": {"coward_enemy_distance": 4, "min_safe_moves": 2, "enable_attack": False, "enable_collect": True},
             "survive": {
                 "max_distance": 5,
                 "enemy_distance": 6.0,
@@ -81,7 +88,7 @@ DETERMINISTIC_PRESETS: dict[int, tuple[str, dict]] = {
     pygame.K_3: (
         "Destruidor de Caixas",
         {
-            "fsm": {"coward_enemy_distance": 1, "min_safe_moves": 1},
+            "fsm": {"coward_enemy_distance": 1, "min_safe_moves": 1, "enable_attack": False, "enable_collect": True},
             "break_boxes": {
                 "max_distance": None,
                 "box_hit": 20.0,
@@ -91,6 +98,7 @@ DETERMINISTIC_PRESETS: dict[int, tuple[str, dict]] = {
             "survive": {"max_distance": 3, "enemy_distance": 2.0},
         },
     ),
+    pygame.K_4: ("Eufórico", EUPHORIC_CONFIG),
 }
 
 
@@ -266,7 +274,7 @@ def gen_players() -> list[Player]:
     starts = [
         (1, Position(0, 0), Direction.RIGHT, Human()),
         (2, Position(8, 0), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
-        (3, Position(0, 8), Direction.RIGHT, EuphoricAttackController()),
+        (3, Position(0, 8), Direction.RIGHT, DeterministicAgent(config=EUPHORIC_CONFIG)),
         (4, Position(8, 8), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
     ]
     
