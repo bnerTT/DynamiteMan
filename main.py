@@ -15,6 +15,8 @@ from core.commands.gamerules import update_gamestate
 from agents.deterministic import DeterministicAgent
 from agents.qlearning.qlearning import QLearningAgent
 
+from agents.inteligence.controller.EuphorickAttackController import EuphoricAttackController
+
 # Mapa simples de configuração do agente determinístico (edite livremente!)
 DETERMINISTIC_CONFIG: dict = {
     "fsm": {
@@ -264,7 +266,7 @@ def gen_players() -> list[Player]:
     starts = [
         (1, Position(0, 0), Direction.RIGHT, Human()),
         (2, Position(8, 0), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
-        (3, Position(0, 8), Direction.RIGHT, DeterministicAgent(config=DETERMINISTIC_CONFIG)),
+        (3, Position(0, 8), Direction.RIGHT, EuphoricAttackController()),
         (4, Position(8, 8), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
     ]
     
