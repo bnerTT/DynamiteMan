@@ -64,7 +64,8 @@ def nearest_enemy_info(
 
     nearest = min(
         enemies,
-        key=lambda e: abs(player_cell(e)[0] - cx) + abs(player_cell(e)[1] - cy),
+        key=lambda e: abs(player_cell(e)[0] - cx) +
+        abs(player_cell(e)[1] - cy),
     )
     ex, ey = player_cell(nearest)
     dx, dy = ex - cx, ey - cy
@@ -189,7 +190,8 @@ def get_safe_actions(
     else:
         allowed = safe_move_actions(tl, me)
 
-    plant_ok = can_bomb if can_bomb is not None else can_plant_safely(gs, me, timeline=tl)
+    plant_ok = can_bomb if can_bomb is not None else can_plant_safely(
+        gs, me, timeline=tl)
     if plant_ok:
         allowed.append(Action.BOMB)
 
@@ -246,7 +248,8 @@ def encode_state(
         gs.grid_walls[ny][nx] == Wall.BOX
         for nx, ny in neighbors(gs, (cx, cy))
     )
-    plant_ok = can_bomb if can_bomb is not None else can_plant_safely(gs, me, timeline=tl)
+    plant_ok = can_bomb if can_bomb is not None else can_plant_safely(
+        gs, me, timeline=tl)
 
     if not include_voronoi:
         return (
@@ -277,6 +280,171 @@ def encode_state(
     )
 
 
+DEFAULT_REWARD_PROFILE = "padrao"
+
+REWARD_PROFILES: dict[str, dict[str, float]] = {
+    "padrao": {
+        "win": 150.0,
+        "death": -100.0,
+        "timeout": -40.0,
+        "step_cost": -0.3,
+        "idle_safe": -2.5,
+        "bomb_enemy": 15.0,
+        "bomb_box": 6.0,
+        "bomb_empty": -4.0,
+        "box_broken": 15.0,
+        "enemy_killed": 60.0,
+        "escape_danger": 1.5,
+        "enter_danger": -3.0,
+        "stay_danger": -0.5,
+        "voronoi_escape_corner": 4.0,
+        "voronoi_cornered": -2.0,
+        "voronoi_trap_enemy": 8.0,
+        "approach_enemy": 1.5,
+        "retreat_enemy": -1.8,
+    },
+    "assassino": {
+        "win": 200.0,
+        "death": -80.0,
+        "timeout": -100.0,
+        "step_cost": -0.8,
+        "idle_safe": -5.0,
+        "bomb_enemy": 35.0,
+        "bomb_box": 1.0,
+        "bomb_empty": -6.0,
+        "box_broken": 2.0,
+        "enemy_killed": 120.0,
+        "escape_danger": 1.0,
+        "enter_danger": -2.0,
+        "stay_danger": -0.5,
+        "voronoi_escape_corner": 2.0,
+        "voronoi_cornered": -2.5,
+        "voronoi_trap_enemy": 20.0,
+        "approach_enemy": 3.0,
+        "retreat_enemy": -3.5,
+    },
+    "pacifista": {
+        "win": 180.0,
+        "death": -250.0,
+        "timeout": 20.0,
+        "step_cost": 0.2,
+        "idle_safe": -0.5,
+        "bomb_enemy": -15.0,
+        "bomb_box": 1.0,
+        "bomb_empty": -10.0,
+        "box_broken": 0.0,
+        "enemy_killed": -30.0,
+        "escape_danger": 6.0,
+        "enter_danger": -12.0,
+        "stay_danger": -3.0,
+        "voronoi_escape_corner": 6.0,
+        "voronoi_cornered": -8.0,
+        "voronoi_trap_enemy": 0.0,
+        "approach_enemy": -2.5,
+        "retreat_enemy": 2.0,
+    },
+    "minerador": {
+        "win": 120.0,
+        "death": -120.0,
+        "timeout": -30.0,
+        "step_cost": -0.3,
+        "idle_safe": -3.0,
+        "bomb_enemy": 4.0,
+        "bomb_box": 20.0,
+        "bomb_empty": -8.0,
+        "box_broken": 30.0,
+        "enemy_killed": 25.0,
+        "escape_danger": 2.0,
+        "enter_danger": -4.5,
+        "stay_danger": -1.0,
+        "voronoi_escape_corner": 3.0,
+        "voronoi_cornered": -3.5,
+        "voronoi_trap_enemy": 2.0,
+        "approach_enemy": -0.5,
+        "retreat_enemy": 0.2,
+    },
+    "estrategista": {
+        "win": 180.0,
+        "death": -150.0,
+        "timeout": -50.0,
+        "step_cost": -0.2,
+        "idle_safe": -2.0,
+        "bomb_enemy": 18.0,
+        "bomb_box": 5.0,
+        "bomb_empty": -5.0,
+        "box_broken": 8.0,
+        "enemy_killed": 70.0,
+        "escape_danger": 2.5,
+        "enter_danger": -6.0,
+        "stay_danger": -1.2,
+        "voronoi_escape_corner": 10.0,
+        "voronoi_cornered": -12.0,
+        "voronoi_trap_enemy": 25.0,
+        "approach_enemy": 0.8,
+        "retreat_enemy": -1.0,
+    },
+    "pirotecnico": {
+        "win": 140.0,
+        "death": -70.0,
+        "timeout": -60.0,
+        "step_cost": -0.5,
+        "idle_safe": -4.0,
+        "bomb_enemy": 25.0,
+        "bomb_box": 18.0,
+        "bomb_empty": 2.0,
+        "box_broken": 18.0,
+        "enemy_killed": 80.0,
+        "escape_danger": 1.5,
+        "enter_danger": -3.0,
+        "stay_danger": -0.5,
+        "voronoi_escape_corner": 2.0,
+        "voronoi_cornered": -2.5,
+        "voronoi_trap_enemy": 12.0,
+        "approach_enemy": 2.0,
+        "retreat_enemy": -2.2,
+    },
+    "professor": {
+        "win": 150.0,
+        "death": -100.0,
+        "timeout": -40.0,
+        "step_cost": -0.3,
+        "idle_safe": -2.5,
+        "bomb_enemy": 15.0,
+        "bomb_box": 6.0,
+        "bomb_empty": -4.0,
+        "box_broken": 15.0,
+        "enemy_killed": 60.0,
+        "escape_danger": 1.5,
+        "enter_danger": -3.0,
+        "stay_danger": -0.5,
+        "voronoi_escape_corner": 4.0,
+        "voronoi_cornered": -2.0,
+        "voronoi_trap_enemy": 8.0,
+        "approach_enemy": 1.5,
+        "retreat_enemy": -1.8,
+    },
+}
+
+
+def get_reward_profile(
+    profile: str | dict[str, float] | None = None,
+) -> dict[str, float]:
+    """Resolve um perfil de recompensa por nome ou dicionário parcial sobre o padrão."""
+    base = REWARD_PROFILES[DEFAULT_REWARD_PROFILE]
+    if profile is None:
+        return dict(base)
+    if isinstance(profile, dict):
+        return {**base, **profile}
+
+    key = profile.strip().lower()
+    if key not in REWARD_PROFILES:
+        valid = ", ".join(REWARD_PROFILES.keys())
+        raise ValueError(
+            f"Perfil de recompensa desconhecido: '{profile}'. Opções: {valid}"
+        )
+    return dict(REWARD_PROFILES[key])
+
+
 def compute_reward(
     prev_in_danger: bool,
     prev_boxes: int,
@@ -293,54 +461,61 @@ def compute_reward(
     prev_min_enemy_area: int = 0,
     voronoi: VoronoiResult | None = None,
     use_voronoi: bool = True,
+    reward_profile: str | dict[str, float] | None = None,
 ) -> float:
-    """Calcula a recompensa da transição de um macro-passo usando WorldTimeline e (opcionalmente) Voronoi."""
+    """Calcula a recompensa da transição de um macro-passo usando o perfil escolhido."""
+    w = (
+        reward_profile
+        if isinstance(reward_profile, dict)
+        and REWARD_PROFILES[DEFAULT_REWARD_PROFILE].keys() <= reward_profile.keys()
+        else get_reward_profile(reward_profile)
+    )
     me = get_player(gs, player_id)
 
     if not me.alive:
-        return -100.0
+        return w["death"]
 
     if gs.game_over and gs.winner_id == player_id:
-        return 150.0
+        return w["win"]
 
     if timed_out:
-        return -40.0
+        return w["timeout"]
 
-    reward = -0.3  # Custo fixo por tempo para gerar urgência
+    reward = w["step_cost"]  # Custo (ou bônus) fixo por macro-passo
 
-    # Pune fortemente ficar parado fora de perigo
+    # Pune ficar parado fora de perigo
     if chosen_action == Action.IDLE and not prev_in_danger:
-        reward -= 2.5
+        reward += w["idle_safe"]
 
-    # Incentiva plantar bomba produtiva e pune spam sem alvo
+    # Incentiva (ou desencoraja) plantar bomba conforme o alvo
     if chosen_action == Action.BOMB:
         if prev_enemy_in_blast:
-            reward += 15.0
+            reward += w["bomb_enemy"]
         elif prev_near_box:
-            reward += 6.0
+            reward += w["bomb_box"]
         else:
-            reward -= 4.0
+            reward += w["bomb_empty"]
 
     # Recompensa por quebrar caixas
     boxes_broken = prev_boxes - count_boxes(gs)
     if boxes_broken > 0:
-        reward += 15.0 * boxes_broken
+        reward += w["box_broken"] * boxes_broken
 
     # Recompensa por eliminar inimigos
     enemies_killed = prev_enemies - len(get_enemies(gs, player_id))
     if enemies_killed > 0:
-        reward += 60.0 * enemies_killed
+        reward += w["enemy_killed"] * enemies_killed
 
     # Segurança usando WorldTimeline (peso reduzido pois safe_move_actions já protege)
     tl = timeline if timeline is not None else build_world_timeline(gs)
     now_in_danger = is_in_danger(me, tl)
 
     if prev_in_danger and not now_in_danger:
-        reward += 1.5
+        reward += w["escape_danger"]
     elif now_in_danger and not prev_in_danger and chosen_action != Action.BOMB:
-        reward -= 3.0
+        reward += w["enter_danger"]
     elif now_in_danger:
-        reward -= 0.5
+        reward += w["stay_danger"]
 
     # Território Voronoi (quando ativado): evita ser encurralado e premia encurralar oponentes
     if use_voronoi:
@@ -350,22 +525,23 @@ def compute_reward(
 
         if prev_my_area > 0:
             if prev_my_area <= CORNERED_THRESHOLD and now_my_area > CORNERED_THRESHOLD:
-                reward += 4.0  # Escapou de um encurralamento
+                # Escapou de um encurralamento
+                reward += w["voronoi_escape_corner"]
             elif now_my_area <= CORNERED_THRESHOLD - 1 and not now_in_danger:
-                reward -= 2.0  # Ficou/entrou encurralado
+                reward += w["voronoi_cornered"]  # Ficou/entrou encurralado
 
         if prev_min_enemy_area > 0 and now_min_enemy > 0:
             if now_min_enemy <= 3 and now_min_enemy < prev_min_enemy_area:
-                reward += 8.0  # Encurralou um inimigo
+                reward += w["voronoi_trap_enemy"]  # Encurralou um inimigo
 
-    # Reward shaping: perseguição agressiva de inimigos quando fora de perigo
+    # Reward shaping: aproximação ou fuga de inimigos quando fora de perigo
     if not prev_in_danger and not now_in_danger and prev_enemy_dist > 0:
         cx, cy = player_cell(me)
         _, now_enemy_dist = nearest_enemy_info(cx, cy, gs, player_id)
         if now_enemy_dist > 0:
             if now_enemy_dist < prev_enemy_dist:
-                reward += 1.5
+                reward += w["approach_enemy"]
             elif now_enemy_dist > prev_enemy_dist:
-                reward -= 1.8
+                reward += w["retreat_enemy"]
 
     return reward

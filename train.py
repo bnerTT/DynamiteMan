@@ -4,10 +4,13 @@ import random
 
 from agents.qlearning.qlearning import ACTIONS, QLearningAgent
 from agents.qlearning.rl_utils import (
+    DEFAULT_REWARD_PROFILE,
+    REWARD_PROFILES,
     can_plant_safely,
     compute_reward,
     count_boxes,
     encode_state,
+    get_reward_profile,
     get_safe_actions,
     is_enemy_in_blast_line,
     nearest_enemy_info,
@@ -39,6 +42,7 @@ MAX_TICKS_PER_EPISODE = 1200  # 20 segundos de jogo (a 60 ticks/s)
 
 # Parâmetros de treino (permite treinar o Q-Learning em desvantagem contra bots bufados)
 TRAINING_CONFIG: dict = {
+    "reward_profile": DEFAULT_REWARD_PROFILE,  # padrao | assassino | pacifista | minerador | estrategista | pirotecnico
     "random_map": True,
     "box_density": 0.55,
     "powerup_drop_rate": 0.35,
@@ -150,9 +154,17 @@ def train(
     max_ticks: int = MAX_TICKS_PER_EPISODE,
     load_path: str | None = None,
     config: dict | None = None,
+    reward_profile: str | dict[str, float] | None = None,
 ) -> None:
     cfg = config if config is not None else TRAINING_CONFIG
     sd_cfg = SuddenDeathConfig(**cfg.get("sudden_death", {}))
+    active_profile = (
+        reward_profile
+        if reward_profile is not None
+        else cfg.get("reward_profile", DEFAULT_REWARD_PROFILE)
+    )
+    reward_weights = get_reward_profile(active_profile)
+    profile_label = active_profile if isinstance(active_profile, str) else "custom"
 
     if load_path and os.path.exists(load_path):
         agent = QLearningAgent.load(load_path, training=True, use_voronoi=use_voronoi)
@@ -161,7 +173,7 @@ def train(
         agent.epsilon = 0.4
         print(
             f"Continuando treino a partir de {load_path} ({len(agent.q_table)} estados) | "
-            f"Voronoi: {'ON' if use_voronoi else 'OFF'}",
+            f"Perfil: {profile_label} | Voronoi: {'ON' if use_voronoi else 'OFF'}",
             flush=True,
         )
     else:
@@ -174,7 +186,7 @@ def train(
         )
         print(
             f"Iniciando treino do zero -> {save_path} | Episódios: {episodes} | "
-            f"Voronoi: {'ON' if use_voronoi else 'OFF'}",
+            f"Perfil: {profile_label} | Voronoi: {'ON' if use_voronoi else 'OFF'}",
             flush=True,
         )
     wins = 0
@@ -271,6 +283,7 @@ def train(
                 prev_min_enemy_area=prev_min_enemy,
                 voronoi=next_voronoi,
                 use_voronoi=use_voronoi,
+                reward_profile=reward_weights,
             )
 
             if done:
@@ -337,7 +350,19 @@ def parse_args() -> argparse.Namespace:
         "-e", "--episodes", type=int, default=EPISODES, help="Número de episódios de treino"
     )
     parser.add_argument(
-        "-q", "--qtable", type=str, default=MODEL_PATH, help="Caminho do arquivo .pkl para salvar a Q-Table"
+        "-p",
+        "--profile",
+        type=str,
+        choices=list(REWARD_PROFILES.keys()),
+        default=None,
+        help="Perfil de recompensa do Q-Learning (padrão: definido em TRAINING_CONFIG)",
+    )
+    parser.add_argument(
+        "-q",
+        "--qtable",
+        type=str,
+        default=None,
+        help="Caminho do .pkl para salvar (padrão: agents/qtable.pkl ou agents/qtable_<perfil>.pkl)",
     )
     parser.add_argument(
         "--load", type=str, default=None, help="Carrega uma Q-Table existente para continuar o treino"
@@ -358,12 +383,21 @@ def parse_args() -> argparse.Namespace:
 
 if __name__ == "__main__":
     args = parse_args()
+    profile = args.profile or TRAINING_CONFIG.get("reward_profile", DEFAULT_REWARD_PROFILE)
+    if args.qtable is not None:
+        save_path = args.qtable
+    elif profile == DEFAULT_REWARD_PROFILE:
+        save_path = MODEL_PATH
+    else:
+        save_path = f"agents/qtable_{profile}.pkl"
+
     train(
         episodes=args.episodes,
-        save_path=args.qtable,
+        save_path=save_path,
         use_voronoi=args.voronoi,
         alpha=args.alpha,
         gamma=args.gamma,
         max_ticks=args.max_ticks,
         load_path=args.load,
+        reward_profile=profile,
     )

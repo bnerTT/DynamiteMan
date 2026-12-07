@@ -199,8 +199,9 @@ def gen_gamestate() -> Gamestate:
 
 def gen_players(width: int = 9, height: int = 9) -> list[Player]:
     starts = [
-        (1, Position(0, 0), Direction.RIGHT, Human()),
-        (2, Position(width - 1, 0), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
+        #(1, Position(0, 0), Direction.RIGHT, Human()),
+        (1, Position(0, 0), Direction.RIGHT, QLearningAgent.load(path="agents/qtable_assassino.pkl", training=False)),
+        (2, Position(width - 1, 0), Direction.LEFT, QLearningAgent.load(path="agents/qtable_pirotecnico.pkl", training=False)),
         (3, Position(0, height - 1), Direction.RIGHT, DeterministicAgent(config=DETERMINISTIC_CONFIG)),
         (4, Position(width - 1, height - 1), Direction.LEFT, QLearningAgent.load(path="agents/qtable.pkl", training=False)),
     ]
