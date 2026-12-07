@@ -18,7 +18,8 @@ EXPLOSION_SPRITE_PATH_BASE: Final = "./src/explosion"
 EXPLOSION_SPRITES_NUMBER = 10
 EXPLOSION_SPRITES_PER_TICK = 2
 
-PLAYER_SPRITE_PATH_BASE: Final = "./src/p1"
+PLAYER_SPRITE_PATH_PREFIX: Final = "./src/p"
+MAX_PLAYERS: Final = 4
 
 HUD_WIDTH: Final = 250
 
@@ -39,7 +40,7 @@ POWERUP_FALLBACK_STYLE: Final[dict[Wall, tuple[tuple[int, int, int], str]]] = {
 class Graphic:
     wall_sprites: dict[Wall, pygame.Surface]
     fire_sprites: list[pygame.Surface]
-    player_sprites: dict[Direction, pygame.Surface]
+    player_sprites: dict[int, dict[Direction, pygame.Surface]]
 
     screen: pygame.Surface
     scale: int = 64
@@ -143,7 +144,8 @@ class Graphic:
             if not p.alive:
                 continue
             px, py = self.pos(p.pos.x, p.pos.y)
-            sprite = self.player_sprites[p.facing]
+            sprites = self.player_sprites.get(p.id, self.player_sprites[1])
+            sprite = sprites[p.facing]
             self.screen.blit(sprite, (px, py))
 
             # Marcador P1, P2, P3, P4 sobre o jogador
@@ -263,6 +265,11 @@ class Graphic:
     def load_player_sprites(self):
         self.player_sprites = {}
 
-        for d in [Direction.UP, Direction.DOWN, Direction.LEFT, Direction.RIGHT]:
-            path = os.path.join(f"{PLAYER_SPRITE_PATH_BASE}{d}.png")
-            self.player_sprites[d] = pygame.image.load(path)
+        for player_id in range(1, MAX_PLAYERS + 1):
+            sprites: dict[Direction, pygame.Surface] = {}
+            for d in [Direction.UP, Direction.DOWN, Direction.LEFT, Direction.RIGHT]:
+                path = os.path.join(f"{PLAYER_SPRITE_PATH_PREFIX}{player_id}{d}.png")
+                if not os.path.exists(path):
+                    path = os.path.join(f"{PLAYER_SPRITE_PATH_PREFIX}1{d}.png")
+                sprites[d] = pygame.image.load(path)
+            self.player_sprites[player_id] = sprites
