@@ -10,12 +10,14 @@ from agents.deterministic.scoring import (
     score_collect_cell,
     score_survive_cell,
 )
+from agents.inteligence.useCase.EuphorickAttackUseCase import EuphoricAttackUseCase
 from agents.inteligence.ports.portsIn.searchInteligence import SearchInteligence
 from agents.inteligence.useCase.SearchInteligenteUseCase import (
     SearchInteligenteUseCase,
 )
 from agents.pathfinding import (
     can_safely_plant_bomb,
+    can_safely_plant_at,
     find_escape_path,
     path_to_actions,
     safe_move_actions,
@@ -28,6 +30,7 @@ from agents.utils import (
     get_enemies,
     is_in_danger,
     player_cell,
+    ticks_per_cell,
 )
 from core.entities.player import Player
 from core.vos.action import Action
@@ -101,8 +104,7 @@ def pick_best_box_target(
     horizon_dist = max_distance if max_distance is not None else weights.max_distance
     distances = reachable_cells(gs, player, max_distance=horizon_dist)
 
-    best_cell: Cell | None = None
-    best_score = float("-inf")
+    candidates: list[tuple[float, Cell]] = []
 
     for cell, dist in distances.items():
         if timeline.is_cell_ever_in_danger(cell, from_tick=0):
@@ -120,11 +122,17 @@ def pick_best_box_target(
             weights=weights,
             is_current_target=(cell == current_target),
         )
-        if score > best_score:
-            best_score = score
-            best_cell = cell
+        candidates.append((score, cell))
 
-    return best_cell
+    # Não insiste no alvo de maior pontuação se a bomba nele for suicida.
+    origin = player_cell(player)
+    for _, cell in sorted(candidates, key=lambda item: item[0], reverse=True):
+        path = temporal_astar(timeline, player, origin, cell, require_safe_goal=True)
+        if path is not None and can_safely_plant_at(
+            timeline, player, cell, (len(path) - 1) * ticks_per_cell(player), blast_radius
+        ):
+            return cell
+    return None
 
 
 def survive_action(
@@ -353,3 +361,14 @@ def collect_action(
         return [action]
 
     return _safe_fallback_action(tl, player)
+
+
+def attack_action(
+    gs: Gamestate,
+    player: Player,
+    timeline: WorldTimeline,
+    attack_use_case: EuphoricAttackUseCase,
+    path: list[Cell],
+) -> list[Action]:
+    """Modo ATTACK: delega a decisão à estratégia eufórica existente."""
+    return [attack_use_case.decidir(gs, player.id, timeline=timeline, caminho=path)]

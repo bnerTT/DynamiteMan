@@ -52,24 +52,52 @@ class TestBotPersonalities(unittest.TestCase):
         self.assertIsNone(agent.current_target)
         self.assertIsNone(agent._attack_path)
 
-    def test_default_game_starts_with_euphoric_bots(self):
+    def test_default_game_starts_with_euphoric_deterministic_bot(self):
         self.assertEqual(_current_personalities(gen_gamestate()),
-                         dict.fromkeys((2, 3, 4), BotPersonality.EUPHORIC))
+                         {3: BotPersonality.EUPHORIC})
 
     def test_individual_selection_and_restart(self):
-        gs = gen_gamestate({2: BotPersonality.COWARD, 3: BotPersonality.BALANCED,
-                            4: BotPersonality.BALANCED})
-        human = gs.players[0].controller
+        # Test restart preservation through gen_gamestate for the default lineup
+        gs = gen_gamestate({3: BotPersonality.BALANCED})
+        p1_ctrl = gs.players[0].controller
         _apply_personality(gs, DETERMINISTIC_PRESETS[pygame.K_4],
                            BOT_SELECTION_KEYS[pygame.K_F3])
-        expected = {2: BotPersonality.COWARD, 3: BotPersonality.EUPHORIC,
-                    4: BotPersonality.BALANCED}
-        self.assertEqual(_current_personalities(gs), expected)
-        self.assertIs(gs.players[0].controller, human)
-        self.assertEqual(_current_personalities(gen_gamestate(_current_personalities(gs))), expected)
-        _apply_personality(gs, BotPersonality.EUPHORIC, BOT_SELECTION_KEYS[pygame.K_F1])
-        self.assertEqual(_current_personalities(gs), dict.fromkeys((2, 3, 4), BotPersonality.EUPHORIC))
-        self.assertIs(gs.players[0].controller, human)
+        self.assertEqual(_current_personalities(gs), {3: BotPersonality.EUPHORIC})
+        self.assertIs(gs.players[0].controller, p1_ctrl)
+        self.assertEqual(_current_personalities(gen_gamestate(_current_personalities(gs))),
+                         {3: BotPersonality.EUPHORIC})
+
+        # Test individual vs broadcast selection across multiple deterministic bots
+        players = [make_player(1, 0, 0)]
+        for pid, pos, prof in (
+            (2, (4, 0), BotPersonality.COWARD),
+            (3, (0, 4), BotPersonality.BALANCED),
+            (4, (4, 4), BotPersonality.BALANCED),
+        ):
+            p = make_player(pid, *pos)
+            p.controller = DeterministicAgent(personality=prof)
+            players.append(p)
+        multi_gs = Gamestate(
+            width=5,
+            height=5,
+            grid_walls=[[Wall.EMPTY] * 5 for _ in range(5)],
+            flames_grid=[[-1] * 5 for _ in range(5)],
+            players=players,
+        )
+        non_det = multi_gs.players[0].controller
+        _apply_personality(multi_gs, DETERMINISTIC_PRESETS[pygame.K_4],
+                           BOT_SELECTION_KEYS[pygame.K_F3])
+        self.assertEqual(
+            _current_personalities(multi_gs),
+            {2: BotPersonality.COWARD, 3: BotPersonality.EUPHORIC, 4: BotPersonality.BALANCED},
+        )
+        self.assertIs(multi_gs.players[0].controller, non_det)
+        _apply_personality(multi_gs, BotPersonality.EUPHORIC, BOT_SELECTION_KEYS[pygame.K_F1])
+        self.assertEqual(
+            _current_personalities(multi_gs),
+            dict.fromkeys((2, 3, 4), BotPersonality.EUPHORIC),
+        )
+        self.assertIs(multi_gs.players[0].controller, non_det)
 
 
 if __name__ == '__main__':

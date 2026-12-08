@@ -91,13 +91,13 @@ class Graphic:
                 surface.blit(label, label.get_rect(center=(cx, cy)))
                 self.wall_sprites[wall_enum] = surface
 
-    def draw(self, gs: Gamestate):
+    def draw(self, gs: Gamestate, selected_bot_id: int | None = None):
         self.screen.fill((28, 32, 40))
         self.draw_grid(gs.grid_walls)
         self.draw_bombs(gs.bombs)
         self.draw_fire(gs.flames_grid)
         self.draw_players(gs.players)
-        self.draw_hud(gs)
+        self.draw_hud(gs, selected_bot_id)
 
         if gs.game_over:
             msg = (
@@ -162,7 +162,7 @@ class Graphic:
             pygame.draw.rect(self.screen, (255, 255, 255), pill, 1, border_radius=4)
             self.screen.blit(tag_text, (pill.x + pad_x, pill.y + pad_y))
 
-    def draw_hud(self, gs: Gamestate) -> None:
+    def draw_hud(self, gs: Gamestate, selected_bot_id: int | None = None) -> None:
         """Desenha o painel lateral com tempo, Sudden Death e status de cada player."""
         if self.hud_width <= 0:
             return
@@ -225,7 +225,12 @@ class Graphic:
             status_txt = "VIVO" if p.alive else "MORTO"
             status_col = (90, 230, 130) if p.alive else (220, 80, 80)
 
-            header = self.hud_font.render(f"P{p.id}", True, border)
+            personality = getattr(p.controller, "personality", None)
+            selected = personality is not None and selected_bot_id in (None, p.id)
+            tag = f"P{p.id}{'*' if selected else ''}"
+            if personality is not None:
+                tag += f" · {personality.value}"
+            header = self.hud_small_font.render(tag, True, border)
             status = self.hud_small_font.render(status_txt, True, status_col)
             self.screen.blit(header, (card.x + 10, card.y + 8))
             self.screen.blit(

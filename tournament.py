@@ -29,6 +29,7 @@ import time
 import pygame
 
 from agents.deterministic import DeterministicAgent
+from agents.deterministic.personalities import BotPersonality
 from agents.qlearning.qlearning import QLearningAgent
 from agents.qlearning.rl_utils import count_boxes
 from benchmark import inspect_qtables, print_table
@@ -40,7 +41,7 @@ from core.vos.action import Action
 from core.vos.direction import Direction
 from core.vos.gamestate import Gamestate, SuddenDeathConfig
 from core.vos.position import Position
-from main import DETERMINISTIC_CONFIG, DETERMINISTIC_PRESETS, GAME_CONFIG
+from main import GAME_CONFIG
 
 QL_SPECS: dict[str, str] = {
     "QL:padrao": "agents/qtable.pkl",
@@ -51,10 +52,11 @@ QL_SPECS: dict[str, str] = {
     "QL:pirotecnico": "agents/qtable_pirotecnico.pkl",
 }
 
-FSM_SPECS: dict[str, int | None] = {
-    "FSM:equilibrado": None,
-    "FSM:covarde": pygame.K_2,
-    "FSM:destruidor": pygame.K_3,
+FSM_SPECS: dict[str, BotPersonality] = {
+    "FSM:equilibrado": BotPersonality.BALANCED,
+    "FSM:covarde": BotPersonality.COWARD,
+    "FSM:destruidor": BotPersonality.BOX_BREAKER,
+    "FSM:euforico": BotPersonality.EUPHORIC,
 }
 
 
@@ -64,11 +66,7 @@ def build_agent(spec_name: str) -> Controller:
             QL_SPECS[spec_name], training=False, use_voronoi=True
         )
     if spec_name in FSM_SPECS:
-        ag = DeterministicAgent(config=DETERMINISTIC_CONFIG)
-        preset_key = FSM_SPECS[spec_name]
-        if preset_key is not None:
-            ag.update_config(DETERMINISTIC_PRESETS[preset_key][1])
-        return ag
+        return DeterministicAgent(personality=FSM_SPECS[spec_name])
     raise ValueError(f"Agente desconhecido: {spec_name}")
 
 

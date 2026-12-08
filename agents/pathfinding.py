@@ -9,7 +9,7 @@ from agents.utils import (
     player_cell,
     ticks_per_cell,
 )
-from core.commands.gamerules import MOVE_DELTAS
+from core.commands.gamerules import MOVE_DELTAS, clone
 from core.entities.bomb import Bomb
 from core.entities.player import Player
 from core.vos.action import Action
@@ -312,6 +312,28 @@ def can_safely_plant_bomb(
         )
         is not None
     )
+
+
+def can_safely_plant_at(
+    timeline: WorldTimeline, player: Player, cell: Cell, arrival_tick: int,
+    blast_radius: int | None = None,
+) -> bool:
+    """Avalia uma bomba no destino, usando o estado previsto na chegada."""
+    gs = clone(timeline.state_at(arrival_tick))
+    # A timeline armazena apenas eventos; desconta o tempo desde o último evento.
+    elapsed = arrival_tick - max(t for t in timeline.ticks if t <= arrival_tick)
+    gs.current_tick += elapsed
+    for b in gs.bombs:
+        b.fuse_ticks -= elapsed
+    for row in gs.flames_grid:
+        for x, duration in enumerate(row):
+            if duration >= 0:
+                row[x] = max(-1, duration - elapsed)
+    virtual = next(p for p in gs.players if p.id == player.id)
+    virtual.pos = Position(*cell)
+    if not timeline.is_safe_during(cell, arrival_tick, arrival_tick):
+        return False
+    return can_safely_plant_bomb(gs, virtual, blast_radius=blast_radius)
 
 
 def safe_actions(

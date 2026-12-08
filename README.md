@@ -69,9 +69,9 @@ flowchart LR
     GS --> VOR["Voronoi em Grafo (Multi-Source Dijkstra)"]
 
     subgraph DET["Agente Determinístico (FSM + A*)"]
-        D1["Seleção de Modo: SURVIVE / COLLECT / BREAK_BOXES"]
+        D1["Seleção de Modo: SURVIVE / ATTACK / COLLECT / BREAK_BOXES"]
         D2["Pontuação de Alvos + Histerese"]
-        D3["A* Temporal Ponderado + Busca de Power-ups"]
+        D3["A* Temporal Ponderado + Busca de Power-ups + Ataque Eufórico"]
         D1 --> D2 --> D3
     end
 
@@ -96,14 +96,17 @@ flowchart LR
 DynamiteMan/
 ├── agents/
 │   ├── utils.py                     # WorldTimeline (explosões/reações em cadeia), vizinhos, ticks_per_cell
-│   ├── pathfinding.py               # A* espaço-temporal, find_escape_path, safe_move_actions, check_mate
+│   ├── pathfinding.py               # A* espaço-temporal, find_escape_path, safe_move_actions, can_safely_plant_at, check_mate
 │   ├── tests.py                     # 18 testes de WorldTimeline, A* temporal e Action Masking
 │   ├── deterministic/
-│   │   ├── agent.py                 # DeterministicAgent (FSM com update_config em runtime)
-│   │   ├── modes.py                 # Modos SURVIVE, BREAK_BOXES e COLLECT
+│   │   ├── agent.py                 # DeterministicAgent (FSM com set_personality e update_config em runtime)
+│   │   ├── modes.py                 # Modos SURVIVE, ATTACK, BREAK_BOXES e COLLECT
+│   │   ├── personalities.py         # Perfis centralizados (BotPersonality: Equilibrado, Covarde, Destruidor, Eufórico)
 │   │   ├── scoring.py               # Heurísticas de avaliação de células, caixas e penalidades de rota
-│   │   └── tests.py                 # 15 testes da FSM, modos, scoring e A* ponderado
-│   ├── inteligence/                 # Módulo de busca de power-ups (SearchInteligenteUseCase / PowerUpController)
+│   │   ├── tests.py                 # 15 testes da FSM, modos, scoring e A* ponderado
+│   │   ├── test_euphoric_fsm.py     # Testes do modo ATTACK / personalidade Eufórico
+│   │   └── test_personalities.py    # Testes de troca de personalidades e seleção individual de bots
+│   ├── inteligence/                 # Busca de power-ups (SearchInteligenteUseCase) e ataque eufórico (EuphoricAttackUseCase)
 │   ├── qlearning/
 │   │   ├── qlearning.py             # QLearningAgent (Q-Table, Bellman, Voronoi runtime, anti-loop, hot-swap)
 │   │   ├── rl_utils.py              # encode_state (7/8 features), get_safe_actions, 6 REWARD_PROFILES, compute_reward
@@ -123,7 +126,7 @@ DynamiteMan/
 │   └── tests/tests.py               # 15 testes do motor, clone(), power-ups e Sudden Death
 ├── docs/images/                     # Diagrama de arquitetura em SVG
 ├── src/                             # Sprites pixel-art 60×60 (p1..p4 × 4 direções), bombas, explosões e tiles
-├── main.py                          # Jogo principal (60 FPS, presets FSM nas teclas 1/2/3, HUD lateral)
+├── main.py                          # Jogo principal (60 FPS, presets FSM nas teclas 1–4 e F1–F4, HUD lateral)
 ├── debug_voronoi.py                 # Visualizador Voronoi + comandos ao vivo ([B], [V], [Q], [R])
 ├── train.py                         # Treinamento headless do Q-Learning (--profile, --voronoi, --episodes)
 ├── benchmark.py                     # Suite de métricas, ablação de Voronoi e micro-benchmark de latência
@@ -142,10 +145,11 @@ DynamiteMan/
 ### 4.2. Agente Determinístico (`DeterministicAgent` — FSM + A\* Ponderado)
 - **Máquina de Estados Finitos (`AgentMode`):** alterna dinamicamente entre:
   - **`SURVIVE`**: acionado em perigo imediato, quando há menos de `min_safe_moves` saídas seguras ou quando um inimigo está a `<= coward_enemy_distance` células.
+  - **`ATTACK`**: ativado no perfil *Eufórico* (`enable_attack=True`) via `EuphoricAttackUseCase` — prioriza aproximação de inimigos alcançáveis e plantio de bombas usando o raio real da bomba somente quando há rota de fuga prevista.
   - **`COLLECT`**: busca *power-ups* alcançáveis via `SearchInteligenteUseCase` quando há vantagem de distância.
-  - **`BREAK_BOXES`**: avalia posições candidatas por número de caixas atingidas, distância, vizinhos livres e histerese de alvo (evitando troca errática de objetivo).
+  - **`BREAK_BOXES`**: avalia posições candidatas por número de caixas atingidas, distância, vizinhos livres e histerese de alvo (evitando troca errática de objetivo e validando rota de fuga prevista via `can_safely_plant_at`).
 - **A\* Ponderado por Risco:** penaliza rotas adjacentes a inimigos, zonas de perigo futuro e becos sem saída.
-- **3 Personalidades em Runtime (`main.py`, teclas `1`, `2`, `3`):** `Equilibrado`, `Ultra Covarde` e `Destruidor de Caixas`.
+- **4 Personalidades em Runtime (`agents/deterministic/personalities.py` + `main.py`, teclas `F1`–`F4` e `1`–`4`):** `Equilibrado`, `Ultra Covarde`, `Destruidor de Caixas` e `Eufórico` (ataque prioritário), aplicadas via `DeterministicAgent.set_personality()` sem herdar pesos do perfil anterior.
 
 ### 4.3. Agente de Aprendizado por Reforço Híbrido (`QLearningAgent`)
 - **Q-Learning Tabular com Action Masking:** atualiza a tabela $Q(s, a)$ pela equação de Bellman restrita às ações seguras $A_{\text{seguras}}(s')$:
@@ -293,10 +297,9 @@ pip install -r requirements.txt
 ```bash
 python main.py
 ```
-- **Player 1 (Branco):** Humano — `W/A/S/D` ou `Setas` para mover, `ESPAÇO` para plantar bomba.
-- **Player 2 (Azul) e Player 4 (Roxo):** `QLearningAgent` (`agents/qtable.pkl`).
-- **Player 3 (Dourado):** `DeterministicAgent` (FSM + A\*).
-- **Atalhos ao vivo:** `R` reinicia a partida | `1` perfil FSM *Equilibrado* | `2` *Ultra Covarde* | `3` *Destruidor de Caixas* | `P` imprime telemetria da FSM no terminal.
+- **Player 1 (Branco), Player 2 (Azul) e Player 4 (Roxo):** `QLearningAgent` (`qtable_assassino.pkl`, `qtable_pirotecnico.pkl` e `qtable.pkl` — descomente `Human()` em `main.py` para jogar com P1 via `W/A/S/D` ou `Setas` + `ESPAÇO`).
+- **Player 3 (Dourado):** `DeterministicAgent` (FSM + A\*, iniciando com personalidade `BotPersonality.EUPHORIC`).
+- **Atalhos ao vivo:** `R` reinicia preservando personalidades | `F1` seleciona todos os bots determinísticos, `F2`/`F3`/`F4` selecionam P2/P3/P4 | `1` *Equilibrado* | `2` *Ultra Covarde* | `3` *Destruidor de Caixas* | `4` *Eufórico* (ataque prioritário) | `P` imprime telemetria da FSM no terminal.
 
 ### 2) Demonstração Visual de Voronoi e Troca de Personalidades Q-Learning (`debug_voronoi.py`)
 ```bash
@@ -325,8 +328,8 @@ python train.py --no-voronoi -q agents/qtable_sem_voronoi.pkl -e 5000
 
 ### 4) Reproduzir Testes Unitários e Benchmarks
 ```bash
-# Executar todos os 56 testes unitários
-python -m unittest core/tests/tests.py agents/tests.py agents/deterministic/tests.py agents/qlearning/test_voronoi.py agents/qlearning/test_rewards.py -v
+# Executar todos os testes unitários
+python -m unittest core/tests/tests.py agents/tests.py agents/deterministic/tests.py agents/deterministic/test_euphoric_fsm.py agents/deterministic/test_personalities.py agents/qlearning/test_voronoi.py agents/qlearning/test_rewards.py -v
 
 # Benchmark de Q-Tables, ablação de Voronoi, arenas 4-Way e latência (60 FPS)
 python benchmark.py
